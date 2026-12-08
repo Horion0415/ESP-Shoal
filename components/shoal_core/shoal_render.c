@@ -589,6 +589,13 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                           : 0;
     int dorsal_limit = (tile_h * 3) / 5;
     int inv_dorsal = dorsal_limit > 0 ? (16 << 10) / dorsal_limit : 0;
+    // Live volumetric God-Ray sunbeam boost + 3D cylindrical top-light / ventral-shade / sand-bounce!
+    int godray_boost = 0;
+    if (world->v2_optics && light->caustic_scale > 80) {
+        uint8_t gr = shoal_optics_godray_at((int)f->x, (int)(f->y + f->z * 0.12f), tick60, world->scene);
+        godray_boost = ((int)gr * (int)light->caustic_scale * (int)opt->sun_power) >> 19; // 0..+16 in Q7
+    }
+    uint16_t fog565 = (uint16_t)(((light->fog_r >> 3) << 11) | ((light->fog_g >> 2) << 5) | (light->fog_b >> 3));
     bool soft_occ = world->v2_optics;
     bool check_occ = (bg->depth_map != NULL) || (bg->mask != NULL && f->z < 4.f);
     int min_occ_layer = 16;
@@ -666,8 +673,13 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                                           ? bg->mask + (py * SHOAL_WIDTH) / 8
                                           : NULL;
             int source_y = (py - sy) * v_step;
-            // Fast 4-pixel clipped caustic evaluation (caustic ribbons are 8-20px wide; 4x fewer lookups!)
-            int row_caustic_ok = caustic_amp > 0 && ((source_y >> 12) - tile_y < dorsal_limit + 14);
+            // SHL5 sprites already carry baked 3D normal-lit top-down & ventral volume shading;
+            // apply dynamic God-Ray boost only when a fish actually enters an overhead sunbeam!
+            int row_v_est = (source_y >> 12) - tile_y;
+            int row_base_gain = (soft_occ && godray_boost >= 4 && row_v_est < (tile_h * 2) / 3)
+                                    ? (128 + (row_v_est < tile_h / 3 ? godray_boost : (godray_boost >> 1)))
+                                    : 128;
+            int row_caustic_ok = caustic_amp > 0 && (row_v_est < dorsal_limit + 14);
             int c_cache_x = -1;
             int c_cache_val = 0;
             for (int j = 0; j < length; ++j) {
@@ -694,6 +706,7 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                 // Ultra-fast path for opaque, unoccluded interior body pixels (handles >75% of all fish pixels!)
                 if (a == 15u && !check_occ && !cavity) {
                     uint16_t color = lit_pal[indices[n]];
+                    int gain = row_base_gain;
                     if (row_caustic_ok && v < dorsal_limit) {
                         int gx = px >> 2;
                         if (gx != c_cache_x) {
@@ -702,11 +715,13 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                         }
                         if (c_cache_val > 118) {
                             int dorsal_w = ((dorsal_limit - v) * inv_dorsal) >> 10;
-                            int gain = 128 + (((c_cache_val - 118) * caustic_amp * dorsal_w) >> 11);
-                            if (gain > 162) gain = 162;
-                            if (gain > 130)
-                                color = shoal_expose565(color, gain);
+                            gain += ((c_cache_val - 118) * caustic_amp * dorsal_w) >> 11;
                         }
+                    }
+                    if (gain < 125 || gain > 131) {
+                        if (gain < 104) gain = 104;
+                        if (gain > 168) gain = 168;
+                        color = shoal_expose565(color, gain);
                     }
                     dst[j] = color;
                     continue;
@@ -744,6 +759,7 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                 if (cavity)
                     color = blend(color, cavity == 1 ? 0x2882 : 0x59c6, cavity == 1 ? 4 : 7);
 
+                int gain = row_base_gain;
                 if (row_caustic_ok && v < dorsal_limit && !cavity) {
                     int gx = px >> 2;
                     if (gx != c_cache_x) {
@@ -752,14 +768,19 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                     }
                     if (c_cache_val > 118) {
                         int dorsal_w = ((dorsal_limit - v) * inv_dorsal) >> 10;
-                        int gain = 128 + (((c_cache_val - 118) * caustic_amp * dorsal_w) >> 11);
-                        if (gain > 162) gain = 162;
-                        if (gain > 130)
-                            color = shoal_expose565(color, gain);
+                        gain += ((c_cache_val - 118) * caustic_amp * dorsal_w) >> 11;
                     }
                 }
-                if (soft_occ && a <= 10u && !cavity)
+                if (!cavity && (gain < 125 || gain > 131)) {
+                    if (gain < 104) gain = 104;
+                    if (gain > 168) gain = 168;
+                    color = shoal_expose565(color, gain);
+                }
+                if (soft_occ && a <= 10u && !cavity) {
+                    // Subtle water-wrap rim feathering softens fin/silhouette boundary against water!
+                    color = blend(fog565, color, 3);
                     a = (a * 13u + 7u) >> 4;
+                }
 
                 dst[j] = blend(color, dst[j], a);
             }

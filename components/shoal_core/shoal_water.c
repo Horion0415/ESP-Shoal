@@ -314,6 +314,45 @@ static SHOAL_IRAM void draw_procedural_caustics(const WaterClip *c, const uint16
     }
 }
 
+static SHOAL_IRAM void draw_surface_meniscus(const WaterClip *c, const uint16_t *src,
+                                             int bx, int bw, uint32_t tick60, int current_vx,
+                                             int caustic_strength)
+{
+    enum { SURF_H = 38 };
+    if (c->top >= SURF_H || bw <= 0)
+        return;
+    int y0 = imax(0, c->top), y1 = imin(SURF_H, c->bottom);
+    int x0 = imax(bx, c->left), x1 = imin(bx + bw, c->right);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    unsigned t_wave = (tick60 * 3u) >> 2;
+    for (int y = y0; y < y1; ++y) {
+        int env = SURF_H - y; // Tapers smoothly to 0 at y = 38 -> zero boundary seam!
+        uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
+        const uint16_t *row = src + y * SHOAL_WIDTH;
+        for (int x = x0; x < x1; ++x, ++dst) {
+            int w1 = wave((unsigned)((x >> 2) + y * 5 + t_wave));
+            int w2 = wave((unsigned)((x >> 3) * 3 - y * 7 - ((t_wave * 3u) >> 2)));
+            int dx = ((w1 + (w2 >> 1)) * env) >> 11;
+            int sx = x + dx;
+            if (sx < 0) sx = 0;
+            else if (sx >= SHOAL_WIDTH) sx = SHOAL_WIDTH - 1;
+            uint16_t px = row[sx];
+            if (caustic_strength > 0) {
+                // Smooth liquid wave-crest specular shimmer (never harsh pool-floor honeycomb on top surface!)
+                int shimmer = (w1 + w2) >> 1; // -127..127 smooth wave crest
+                int gain = 128 + ((shimmer * caustic_strength * env) >> 15);
+                if (gain < 126 || gain > 130) {
+                    if (gain < 112) gain = 112;
+                    if (gain > 152) gain = 152;
+                    px = shoal_expose565(px, gain);
+                }
+            }
+            *dst = px;
+        }
+    }
+}
+
 void shoal_water_draw(const Shoal *s, const ShoalBackdrop *bg, uint16_t *out,
                       int stride, int x, int y, int w, int h)
 {
@@ -326,11 +365,22 @@ void shoal_water_draw(const Shoal *s, const ShoalBackdrop *bg, uint16_t *out,
     int caustic_str = ((int)opt->caustic_power * (int)light.caustic_scale) >> 8;
 
     if (s->scene >= SHOAL_SCENES) {
+        if (bg->spec) {
+            unsigned stick = ((tick + 3u) / 9u) * 9u;
+            draw_surface_meniscus(&clip, plate, s_custom_light_boxes[1].x, s_custom_light_boxes[1].w,
+                                  stick, opt->current_vx, caustic_str);
+        }
         for (unsigned i = 0; i < 3; ++i) {
             unsigned ctick = ((tick + i * 3u) / 9u) * 9u;
             draw_procedural_caustics(&clip, plate, (int)i, ctick, opt->current_vx, caustic_str);
         }
         return;
+    }
+
+    if (bg->spec) {
+        unsigned stick = ((tick + 6u) / 9u) * 9u;
+        const LightMap *top_m = &material_lights[s->scene][2];
+        draw_surface_meniscus(&clip, plate, top_m->x, top_m->w, stick, opt->current_vx, caustic_str);
     }
 
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {

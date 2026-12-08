@@ -550,9 +550,12 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                 f->goal_z = 12.f + random_unit(s) * 45.f;
             }
             if (f->y <= 56.f) {
-                // Gulp surface air and release two rising bubbles!
-                shoal_emit_bubble(s, f->x + cosf(f->heading) * 18.f, f->y, f->z, 2.3f, 2);
-                shoal_emit_bubble(s, f->x + cosf(f->heading) * 14.f, f->y + 4.f, f->z, 1.5f, 2);
+                // Gulp surface air and release bubbles; Betta & Gourami blow a cozy bubble-nest cluster!
+                int nbub = (f->species == BETTA || f->species == HONEY) ? 3 : 2;
+                for (int b = 0; b < nbub; ++b) {
+                    shoal_emit_bubble(s, f->x + cosf(f->heading) * (14.f + b * 4.f),
+                                      f->y + b * 2.f, f->z, 1.5f + 0.5f * (float)(b & 1), 2);
+                }
                 f->gape = 0.85f;
                 f->state = SHOAL_FISH_CRUISE;
                 f->breath_timer = 26.f + random_unit(s) * 34.f;
@@ -588,21 +591,35 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                 f->goal_z = 35.f + random_unit(s) * 80.f;
                 f->goal_y = shoal_substrate_height(s->scene, f->goal_x, f->goal_z) - 9.f - random_unit(s) * 7.f;
             } else if (anemone_host) {
-                // Clownfish weave affectionately in and out of their home anemone!
-                f->goal_x = f->home_x + (random_unit(s) - .5f) * 140.f;
-                f->goal_y = f->home_y + (random_unit(s) - .5f) * 105.f;
-                f->goal_z = f->home_z + (random_unit(s) - .5f) * 70.f;
+                // Clownfish alternate between playfully patrolling and nestling deep inside their Sea Anemone!
+                bool nestle = (s->scene == 3) && (random_unit(s) < 0.42f);
+                if (nestle) {
+                    f->goal_x = ((i & 1) ? 742.f : 272.f) + (random_unit(s) - .5f) * 26.f;
+                    f->goal_y = ((i & 1) ? 414.f : 428.f) + (random_unit(s) - .5f) * 20.f;
+                    f->goal_z = 26.f + (random_unit(s) - .5f) * 24.f;
+                } else {
+                    f->goal_x = f->home_x + (random_unit(s) - .5f) * 170.f;
+                    f->goal_y = f->home_y + (random_unit(s) - .5f) * 115.f;
+                    f->goal_z = f->home_z + (random_unit(s) - .5f) * 85.f;
+                }
                 f->state = SHOAL_FISH_HOST;
             } else if (centerpiece && !sp->schooling) {
-                // Discus, Angelfish, Betta, Gourami glide gracefully on independent territory loops
+                // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully with occasional hover-inspect pauses
                 f->goal_x = 135.f + random_unit(s) * 750.f;
                 f->goal_y = preferred_y_for_species(s, f->species);
                 f->goal_z = -75.f + random_unit(s) * 155.f;
             } else {
-                // Schooling fish hold individual offsets around their OWN species group center
-                f->goal_x = (random_unit(s) - .5f) * 134.f;
-                f->goal_y = (random_unit(s) - .5f) * 96.f;
-                f->goal_z = (random_unit(s) - .5f) * 90.f;
+                // Reef Tangs occasionally visit the sandy cleaner shrimp station!
+                if (s->scene == 3 && (f->species == BLUE_TANG || f->species == YELLOW_TANG) &&
+                    random_unit(s) < 0.16f) {
+                    f->goal_x = 512.f - s->group_x[f->species] + (random_unit(s) - .5f) * 80.f;
+                    f->goal_y = 465.f - s->group_y[f->species];
+                    f->goal_z = 35.f - s->group_z[f->species];
+                } else {
+                    f->goal_x = (random_unit(s) - .5f) * 134.f;
+                    f->goal_y = (random_unit(s) - .5f) * 96.f;
+                    f->goal_z = (random_unit(s) - .5f) * 90.f;
+                }
             }
         }
     }
@@ -651,10 +668,13 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     } else if (bottom) {
         speed *= distance < 42.f ? .12f : .52f;
     } else if (centerpiece && !sp->schooling) {
-        // Graceful stop-and-glide cadence for Discus / Angelfish / Betta
-        speed *= 0.78f + 0.34f * sinf(0.62f * (float)t + 5.f * f->temperament);
+        // Graceful hover-and-inspect cadence for Discus, Angelfish, Betta, Moorish Idol, Koi
+        float hover = 0.5f + 0.5f * sinf(0.58f * (float)t + 5.f * f->temperament);
+        speed *= distance < 36.f ? 0.24f : (0.55f + 0.62f * hover);
     } else {
-        speed *= .94f + .17f * sinf(.95f * (float)t + 7 * f->temperament);
+        // Natural burst-and-coast tail-kick rhythm (eliminates robotic constant-velocity gliding!)
+        float kick = fmaxf(0.f, sinf(1.85f * (float)t + 6.3f * f->temperament + i * 1.1f));
+        speed *= 0.78f + 0.44f * (kick * kick * kick);
     }
     speed *= sp->cruise_factor;
 
@@ -731,6 +751,25 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
         dy += .65f * dip;
         speed *= 1.f - .65f * dip;
     }
+    // Predator bait-ball reaction: when Bull Shark (River) or Stingray (Reef) enters,
+    // small schooling fish tighten formation and bank smoothly clear of the predator!
+    if (s->fauna.shark_age >= 0.f && !bottom && !feeding) {
+        const ShoalFaunaPose *pred = &s->fauna.objects[SHOAL_FAUNA_SHARK];
+        if (pred->w > 0) {
+            float px = pred->x + pred->w * 0.5f;
+            float py = pred->y + pred->h * 0.5f;
+            float ex = f->x - px, ey = f->y - py;
+            float dist = sqrtf(ex * ex + ey * ey);
+            if (dist < 220.f) {
+                float evade = 1.f - dist / 220.f;
+                dx += (ex / fmaxf(12.f, dist)) * evade * 2.2f;
+                dy += (ey / fmaxf(12.f, dist)) * evade * 1.6f;
+                dz += (f->z >= 0 ? 0.8f : -0.8f) * evade;
+                speed *= 1.f + 0.55f * evade;
+            }
+        }
+    }
+
     if (s->scare_age < 1.7f) {
         float ax = f->x - s->scare_x, ay = f->y - s->scare_y;
         float dist = sqrtf(ax * ax + ay * ay);

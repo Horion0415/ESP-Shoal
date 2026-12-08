@@ -88,6 +88,30 @@ const ShoalSpecies shoal_species[SHOAL_MAX_SPECIES] = {
         .preferred_layer = 1, .preferred_food = 0x0B, .base_scale = 0.86f, .body_flex = 1.08f,
         .id = "anthias", .name = "ANTHIAS",
     },
+    [ELECTRIC_RAM] = {
+        .bottom = false, .schooling = false, .cruise_factor = 0.78f,
+        .flags = SHOAL_SP_CENTERPIECE | SHOAL_SP_CAN_BREED,
+        .preferred_layer = 3, .preferred_food = 0x0F, .base_scale = 0.98f, .body_flex = 0.96f,
+        .id = "electric-ram", .name = "RAM",
+    },
+    [KOI] = {
+        .bottom = false, .schooling = false, .cruise_factor = 0.72f,
+        .flags = SHOAL_SP_CENTERPIECE | SHOAL_SP_SURFACE_BREATHER,
+        .preferred_layer = 1, .preferred_food = 0x0F, .base_scale = 1.24f, .body_flex = 1.10f,
+        .id = "koi", .name = "KOI",
+    },
+    [MOORISH_IDOL] = {
+        .bottom = false, .schooling = false, .cruise_factor = 0.68f,
+        .flags = SHOAL_SP_MARINE | SHOAL_SP_CENTERPIECE,
+        .preferred_layer = 1, .preferred_food = 0x0F, .base_scale = 1.22f, .body_flex = 0.78f,
+        .id = "moorish-idol", .name = "IDOL",
+    },
+    [MANDARIN] = {
+        .bottom = true, .schooling = false, .cruise_factor = 0.56f,
+        .flags = SHOAL_SP_MARINE | SHOAL_SP_BOTTOM,
+        .preferred_layer = 4, .preferred_food = 0x0D, .base_scale = 0.92f, .body_flex = 1.05f,
+        .id = "mandarin", .name = "MANDARIN",
+    },
 };
 
 const ShoalStock shoal_stocks[SHOAL_MAX_STOCKS] = {
@@ -98,12 +122,13 @@ const ShoalStock shoal_stocks[SHOAL_MAX_STOCKS] = {
     {"HONEY", {HONEY, HARLEQUIN, HARLEQUIN}, 3, BRONZE_CORY, false},
     {"BRONZE", {BRONZE_CORY, HARLEQUIN}, 2, BRONZE_CORY, false},
     {"PANDA", {PANDA_CORY, NEON}, 2, PANDA_CORY, false},
-    // Extended v2 stocks (enabled when v2 pack is loaded)
-    {"EXOTIC", {DISCUS, ANGELFISH, NEON, NEON, HARLEQUIN, CHERRY, BETTA, PANDA_CORY}, 8, PLECO, false},
-    {"DISCUS", {DISCUS, DISCUS, NEON, NEON, NEON, PANDA_CORY}, 6, PLECO, false},
-    {"BETTA", {BETTA, HARLEQUIN, HARLEQUIN, CHERRY, NEON, PANDA_CORY}, 6, PLECO, false},
-    {"REEF", {CLOWNFISH, CLOWNFISH, BLUE_TANG, YELLOW_TANG, ANTHIAS, ANTHIAS, ANTHIAS, YELLOW_TANG}, 8, CLOWNFISH, true},
-    {"TANGS", {BLUE_TANG, YELLOW_TANG, ANTHIAS, ANTHIAS, CLOWNFISH}, 5, CLOWNFISH, true},
+    // Extended v2/v3 stocks
+    {"EXOTIC", {DISCUS, ANGELFISH, ELECTRIC_RAM, NEON, NEON, BETTA, HARLEQUIN, PANDA_CORY}, 8, PLECO, false},
+    {"KOI", {KOI, KOI, ELECTRIC_RAM, NEON, NEON, CHERRY}, 6, PLECO, false},
+    {"DISCUS", {DISCUS, DISCUS, ELECTRIC_RAM, NEON, NEON, PANDA_CORY}, 6, PLECO, false},
+    {"BETTA", {BETTA, ELECTRIC_RAM, HARLEQUIN, CHERRY, NEON, PANDA_CORY}, 6, PLECO, false},
+    {"REEF", {CLOWNFISH, CLOWNFISH, MOORISH_IDOL, BLUE_TANG, YELLOW_TANG, ANTHIAS, ANTHIAS, YELLOW_TANG}, 8, MANDARIN, true},
+    {"TANGS", {BLUE_TANG, YELLOW_TANG, MOORISH_IDOL, ANTHIAS, CLOWNFISH}, 5, MANDARIN, true},
 };
 
 const ShoalLip shoal_lips[SHOAL_MAX_SPECIES][SHOAL_ANGLES - SHOAL_FIRST_LIP_VIEW] = {

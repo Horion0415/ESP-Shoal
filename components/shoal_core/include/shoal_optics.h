@@ -111,6 +111,30 @@ static inline uint8_t shoal_optics_caustic_at(int x, int y, uint32_t tick60, int
     return (uint8_t)(combined > 255u ? 255u : combined);
 }
 
+// Fast inline volumetric underwater God-Ray shaft intensity (0..255) at screen (x, y) & 60Hz tick.
+// Used both on water volume and on swimming fish so creatures visibly glow as they cross sunbeams!
+static inline uint8_t shoal_optics_godray_at(int x, int y, uint32_t tick60, int scene)
+{
+    if (y > 460)
+        return 0;
+    // Gentle diagonal sunbeam angle per habitat; sways slowly in sync with surface waves
+    int slope = (scene == 2) ? 32 : 84; // Q8 horizontal skew per pixel Y
+    int sway = (int)shoal_caustic_lut[((tick60 >> 2) & 127u)] >> 3; // 0..31 slow organic drift
+    int u = x - ((y * slope) >> 8) - sway;
+    // Three spaced overhead sunlight beams across the tank
+    int d0 = u - 260; if (d0 < 0) d0 = -d0;
+    int d1 = u - 540; if (d1 < 0) d1 = -d1;
+    int d2 = u - 800; if (d2 < 0) d2 = -d2;
+    int d = d0 < d1 ? d0 : d1;
+    if (d2 < d) d = d2;
+    if (d >= 72)
+        return 0;
+    int beam = (72 - d) * 3; // 0..216
+    int vfade = (460 - y) * 256 / 460;
+    int val = (beam * vfade) >> 8;
+    return (uint8_t)(val > 255 ? 255 : val);
+}
+
 // Grade a row range [y0, y1) of raw 1024x600 RGB565 plate into lit_plate using circadian lighting.
 // Can be run incrementally (e.g., 30 rows/frame) for zero frame spikes on S31/P4.
 void shoal_optics_grade_plate_rows(const uint16_t *raw_plate, uint16_t *lit_plate,

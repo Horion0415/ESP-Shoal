@@ -20,11 +20,11 @@ enum {
     SHOAL_ANGLES = 11,
     SHOAL_PHASES = 8,
     SHOAL_SPECIES = 6,
-    SHOAL_MAX_SPECIES = 16,
+    SHOAL_MAX_SPECIES = 20,
     SHOAL_SCENES = 3,
     SHOAL_MAX_SCENES = 8,
     SHOAL_STOCKS = 7,
-    SHOAL_MAX_STOCKS = 14
+    SHOAL_MAX_STOCKS = 16
 };
 
 // Behavioral flags stored in species descriptors and SHL5 headers.

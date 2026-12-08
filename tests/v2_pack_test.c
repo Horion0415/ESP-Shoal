@@ -46,8 +46,8 @@ int main(int argc, char **argv)
     // 1. Test on-demand PSRAM budget mode (S31 mode: cache_all = false)
     ShoalPack pack;
     CHECK(shoal_pack_open(&pack, "assets/v2", NULL, NULL, false));
-    CHECK(pack.loaded_v2 && pack.habitat_count == 4 && pack.species_count == 14 &&
-          pack.stock_count == 12);
+    CHECK(pack.loaded_v2 && pack.habitat_count == 4 && pack.species_count == 18 &&
+          pack.stock_count == 14);
 
     Shoal world;
     ShoalConfig cfg = {.school_size = 9, .cruise_speed = 48.f};

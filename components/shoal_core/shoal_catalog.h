@@ -18,7 +18,11 @@ enum {
     CLOWNFISH = 10,
     BLUE_TANG = 11,
     YELLOW_TANG = 12,
-    ANTHIAS = 13
+    ANTHIAS = 13,
+    ELECTRIC_RAM = 14,
+    KOI = 15,
+    MOORISH_IDOL = 16,
+    MANDARIN = 17
 };
 
 typedef struct {

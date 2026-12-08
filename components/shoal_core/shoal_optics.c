@@ -227,26 +227,29 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
     float v_light = 1.06f - 0.18f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
-    // Beer-Lambert underwater wavelength absorption: red attenuates faster with water depth.
+    // Beer-Lambert underwater wavelength absorption + film-VFX black-level veil matching:
+    // Real water scatters a minimum ambient veil even on foreground creatures so dark stripes never
+    // punch through as pure studio #000000 ink!
+    float min_veil = optics->is_marine ? 0.085f : (optics->fog_strength > 165 ? 0.125f : 0.075f);
     float fog_base = d * d * 0.45f + d * 0.55f;
-    float fog_amt = clampf(fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.52f, 0.0f, 0.56f);
-    float red_abs = 1.0f - d * (optics->is_marine ? 0.24f : 0.14f);
+    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.48f, 0.0f, 0.58f);
+    float red_abs = 1.0f - d * (optics->is_marine ? 0.25f : 0.15f);
 
     // Combined multiplicative channel gains in Q8 (256 = 1.0x)
     int mul_r = (int)(optics->ambient[0] * (light->r_gain * (1.0f / 128.0f)) * v_light * red_abs + 0.5f);
     int mul_g = (int)(optics->ambient[1] * (light->g_gain * (1.0f / 128.0f)) * v_light + 0.5f);
     int mul_b = (int)(optics->ambient[2] * (light->b_gain * (1.0f / 128.0f)) * v_light + 0.5f);
-    mul_r = clampi(mul_r, 40, 320);
-    mul_g = clampi(mul_g, 48, 320);
-    mul_b = clampi(mul_b, 56, 320);
+    mul_r = clampi(mul_r, 40, 310);
+    mul_g = clampi(mul_g, 48, 310);
+    mul_b = clampi(mul_b, 56, 310);
 
-    // Local environment bounce coupling (subtle 10-14% ambient wrap so creatures sit INSIDE the scene)
-    int env_w = 28 + (int)(d * 14.0f); // out of 256 (~11% near, ~16% far)
+    // Local environment bounce coupling (12-18% ambient wrap so creatures sit INSIDE the water)
+    int env_w = 32 + (int)(d * 16.0f);
     int fog_w = (int)(fog_amt * 256.0f + 0.5f);
     int keep_w = 256 - fog_w - env_w;
-    if (keep_w < 80) {
-        env_w = 256 - fog_w - 80;
-        keep_w = 80;
+    if (keep_w < 72) {
+        env_w = 256 - fog_w - 72;
+        keep_w = 72;
     }
 
     int add_r = light->fog_r * fog_w + env_rgb[0] * env_w;
@@ -266,12 +269,18 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
         int g = (g6 << 2) | (g6 >> 4);
         int b = (b5 << 3) | (b5 >> 2);
 
+        // Gentle ~10% underwater chroma harmonization softens harsh studio primaries
+        int lum = (r * 77 + g * 150 + b * 29) >> 8;
+        r = (r * 230 + lum * 26) >> 8;
+        g = (g * 230 + lum * 26) >> 8;
+        b = (b * 230 + lum * 26) >> 8;
+
         // Apply water ambient + circadian light
         r = (r * mul_r) >> 8;
         g = (g * mul_g) >> 8;
         b = (b * mul_b) >> 8;
 
-        // Mix with underwater depth fog and local ambient bounce
+        // Mix with underwater depth fog (black-level veil) and local ambient bounce
         r = (r * keep_w + add_r + 128) >> 8;
         g = (g * keep_w + add_g + 128) >> 8;
         b = (b * keep_w + add_b + 128) >> 8;

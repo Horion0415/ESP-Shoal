@@ -28,7 +28,7 @@ typedef struct {
 
 enum {
     M_FERN, M_BAMBOO, M_TRUMPET, M_TURTLE_SIDE, M_TURTLE_OBLIQUE, M_TURTLE_FRONT, M_SHARK,
-    M_ANEMONE, M_JELLYFISH, M_STINGRAY
+    M_ANEMONE, M_JELLYFISH, M_STINGRAY, M_SEA_TURTLE, M_CRAB
 };
 enum { WIDTH = 1024, HEIGHT = 600, HABITATS = 4 };
 static const float tau = 6.283185307f;
@@ -75,22 +75,26 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
         // Left & right swaying Rose Bubble-Tip Sea Anemones (Clownfish home!)
         pose(&out[SHOAL_FAUNA_FERN], M_ANEMONE, t * 2.4f, 272.f, 434.f, 88.f, 82.f, false, false);
         pose(&out[SHOAL_FAUNA_BAMBOO], M_ANEMONE, t * 2.2f + 2.5f, 742.f, 418.f, 94.f, 88.f, true, false);
-        // Two pulsing luminous translucent Moon Jellyfish drifting gently in the turquoise column!
-        float j1 = cycle * 2.f + s->turtle_phase;
-        float j1x = 460.f + 170.f * sinf(j1);
-        float j1y = 175.f + 56.f * sinf(j1 * 1.7f) - 10.f * sinf(t * 2.1f);
+        // Majestic flapping Green Sea Turtle gliding gracefully over the sunlit coral canyon!
+        float tp = cycle * 2.2f + s->turtle_phase;
+        float tx = 512.f + 330.f * sinf(tp);
+        float thead = cosf(tp);
+        float tnear = 0.5f + 0.5f * cosf(tp - 0.5f);
         float dive = 0.f;
         if (s->dive_age >= 0) {
             float f = s->dive_age / dive_duration;
             dive = sinf(tau * .5f * sqrtf(f));
             dive *= dive;
         }
-        pose(&out[SHOAL_FAUNA_TURTLE], M_JELLYFISH, t * 3.8f + 2.f * dive, j1x, j1y + 44.f * dive,
-             58.f, 96.f, false, false);
-        float j2 = cycle * 1.5f + 1.9f;
-        pose(&out[SHOAL_FAUNA_TRUMPET], M_JELLYFISH, t * 3.2f + 3.f,
-             545.f + 145.f * cosf(j2), 148.f + 38.f * sinf(j2 * 1.4f),
-             40.f, 66.f, true, true);
+        float ty = 158.f + 44.f * tnear + 16.f * sinf(2.f * tp) + 52.f * dive;
+        float tsc = 0.72f + 0.28f * tnear - 0.14f * dive;
+        pose(&out[SHOAL_FAUNA_TURTLE], M_SEA_TURTLE, t * 3.6f + 2.5f * dive, tx, ty,
+             132.f * tsc, 82.f * tsc, thead < 0, tnear < 0.42f);
+        // Luminous pulsing Moon Jellyfish drifting serenely through the turquoise column!
+        float j2 = cycle * 1.6f + 1.4f;
+        pose(&out[SHOAL_FAUNA_TRUMPET], M_JELLYFISH, t * 3.5f + 1.5f,
+             535.f + 150.f * cosf(j2), 165.f + 42.f * sinf(j2 * 1.4f),
+             50.f, 84.f, true, true);
         // Rare Coral Reef visitor: gliding Blue-Spotted Ribbontail Stingray!
         out[SHOAL_FAUNA_SHARK] = (ShoalFaunaPose){0};
         if (s->shark_age < 0 || s->shark_age >= visit_duration)
@@ -116,9 +120,19 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
          59, 28, scene == 1, false);
 
     a = snail_ground[scene];
-    float crawl = sinf(cycle + s->turtle_phase);
-    pose(&out[SHOAL_FAUNA_TRUMPET], M_TRUMPET, t * (104.f / 120.f), a.x + 25 * crawl, a.y - 10 + 3 * crawl,
-         42, 23, cosf(cycle + s->turtle_phase) < 0, false);
+    if (scene == 0 || scene == 1) {
+        // Red-Claw Stream Crab scuttling sideways across the riverbed & sand!
+        float scuttle = sinf(cycle * 2.4f + s->turtle_phase);
+        float pause_w = fabsf(cosf(cycle * 2.4f + s->turtle_phase));
+        float cx = (scene == 1 ? 560.f : 735.f) + 58.f * scuttle;
+        float cy = (scene == 1 ? 526.f : 536.f) + 5.f * sinf(cycle * 4.8f);
+        pose(&out[SHOAL_FAUNA_TRUMPET], M_CRAB, t * (pause_w > 0.25f ? 5.2f : 1.4f),
+             cx, cy, 48.f, 33.f, cosf(cycle * 2.4f + s->turtle_phase) < 0, false);
+    } else {
+        float crawl = sinf(cycle + s->turtle_phase);
+        pose(&out[SHOAL_FAUNA_TRUMPET], M_TRUMPET, t * (104.f / 120.f), a.x + 25 * crawl, a.y - 10 + 3 * crawl,
+             42, 23, cosf(cycle + s->turtle_phase) < 0, false);
+    }
 
     // Organic submerged oval with periodic gentle surfacing to gulp air!
     float path = 3 * cycle + s->turtle_phase, along = sinf(path), heading = cosf(path);
@@ -332,7 +346,8 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
         }
         colors = pc->pal;
         if (!p->behind && (p->model == M_TURTLE_SIDE || p->model == M_TURTLE_OBLIQUE ||
-                           p->model == M_TURTLE_FRONT || p->model == M_ANEMONE))
+                           p->model == M_TURTLE_FRONT || p->model == M_ANEMONE ||
+                           p->model == M_SEA_TURTLE))
             caustic_amp = ((int)opt->caustic_power * (int)light->caustic_scale) >> 10;
     }
     // Frame-locked caustic phase prevents stationary anemones/turtles from dirtying 60 times/sec!
