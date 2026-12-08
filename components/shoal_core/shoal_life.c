@@ -436,7 +436,7 @@ typedef struct {
     const uint16_t *plate;
     const uint16_t *raw_pal;
     int scene, cx, cy;
-    uint8_t r_gain, g_gain, b_gain;
+    uint8_t r_gain, g_gain, b_gain, night_factor;
     bool valid;
     uint16_t pal[128];
 } LifePalCache;
@@ -464,13 +464,13 @@ void shoal_life_draw_3d(const ShoalLife *life, int scene, const uint16_t *plate,
         const uint16_t *pal = p.palette;
         if (opt && light) {
             LifePalCache *pc = &s_life_pal_cache[i];
-            int cx = (p.left + p.sprite->w / 2) & ~7, cy = (p.top + p.sprite->h / 2) & ~7;
+            int cx = (p.left + p.sprite->w / 2 + src_ox) & ~7, cy = (p.top + p.sprite->h / 2) & ~7;
             if (!pc->valid || pc->plate != plate || pc->raw_pal != p.palette ||
-                pc->scene != scene || pc->r_gain != light->r_gain ||
-                pc->g_gain != light->g_gain || pc->b_gain != light->b_gain ||
+                pc->scene != scene || pc->night_factor != light->night_factor ||
+                pc->r_gain != light->r_gain || pc->g_gain != light->g_gain || pc->b_gain != light->b_gain ||
                 pc->cx != cx || pc->cy != cy) {
                 uint8_t env_rgb[3];
-                shoal_optics_sample_env_wide(plate, plate_w, src_ox, cx, cy, env_rgb);
+                shoal_optics_sample_env_wide(plate, plate_w, 0, cx, cy, env_rgb);
                 ShoalWaterOptics soft_opt = *opt;
                 soft_opt.ambient[0] = (uint8_t)((255 + (int)opt->ambient[0]) >> 1);
                 soft_opt.ambient[1] = (uint8_t)((255 + (int)opt->ambient[1]) >> 1);
@@ -484,6 +484,7 @@ void shoal_life_draw_3d(const ShoalLife *life, int scene, const uint16_t *plate,
                 pc->scene = scene;
                 pc->cx = cx;
                 pc->cy = cy;
+                pc->night_factor = light->night_factor;
                 pc->r_gain = light->r_gain;
                 pc->g_gain = light->g_gain;
                 pc->b_gain = light->b_gain;

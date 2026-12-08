@@ -85,9 +85,25 @@ static void check_scale_lighting(void)
     CHECK((near[1] >> 11) > (moonlit[1] >> 11));
 }
 
+static void check_shell_lighting(void)
+{
+    const uint16_t markings[] = {0x2104, 0x8b65}; // Dark band and amber shell.
+    const uint8_t wood[] = {28, 52, 30}, sand[] = {180, 177, 155};
+    const ShoalWaterOptics *water = shoal_optics_preset(0);
+    ShoalLightingState day = shoal_optics_lighting(water, SHOAL_LIGHT_DAY, 0);
+    uint16_t shaded[2], sunlit[2];
+    shoal_optics_bake_palette(markings, shaded, 2, water, &day, wood, 40, 490, false);
+    shoal_optics_bake_palette(markings, sunlit, 2, water, &day, sand, 40, 490, false);
+
+    // Keep the dark band in silhouette over sand and the markings distinct over wood.
+    CHECK((sunlit[0] >> 11) <= (shaded[0] >> 11) + 2);
+    CHECK(2 * ((shaded[1] >> 11) - (shaded[0] >> 11)) >= (markings[1] >> 11) - (markings[0] >> 11));
+}
+
 int main(void)
 {
     check_scale_lighting();
+    check_shell_lighting();
     FILE *file = fopen("assets/fish-atlas.bin", "rb");
     CHECK(file && fseek(file, 0, SEEK_END) == 0);
     long length = ftell(file);

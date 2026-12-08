@@ -252,23 +252,19 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
     mul_g = clampi(mul_g, 48, 310);
     mul_b = clampi(mul_b, 56, 310);
 
-    int env_w = 48 + (int)(d * 28.0f);
-    int fog_w = (int)(fog_amt * 256.0f + 0.5f);
-    int desat = 30 + (int)(d * 32.0f);
-    int fill = 0;
-    if (fish) {
-        // Direct light on scales preserves markings that would otherwise take on the backdrop color.
-        env_w = 12 + (int)(d * 19.0f);
-        fog_w = (fog_w * 5) / 8;
-        desat = 6 + (int)(d * 22.0f);
-        fill = (int)((1.0f - 0.30f * d) * (166 - (light->night_factor * 3) / 5));
+    int env_w = 12 + (int)(d * 19.0f);
+    int fog_w = ((int)(fog_amt * 256.0f + 0.5f) * 5) / 8;
+    int desat = 6 + (int)(d * 22.0f);
+    int backdrop_luma = (env_rgb[0] + 2 * env_rgb[1] + env_rgb[2]) / 4;
+    int daylight_fill = 166 - (light->night_factor * 3) / 5;
+    if (!fish) {
+        // Habitat sprites are pre-tinted. Over pale sand they need less fill light.
+        int headroom = 255 - backdrop_luma;
+        daylight_fill = ((32 + (headroom * 7) / 8) * (255 - light->night_factor)) / 255;
     }
+    int fill = (int)((1.0f - 0.30f * d) * daylight_fill);
     int sat_keep = 256 - desat;
     int keep_w = 256 - fog_w - env_w;
-    if (keep_w < 68) {
-        env_w = 256 - fog_w - 68;
-        keep_w = 68;
-    }
 
     int add_r = light->fog_r * fog_w + env_rgb[0] * env_w;
     int add_g = light->fog_g * fog_w + env_rgb[1] * env_w;
@@ -292,12 +288,15 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
         g = (g * sat_keep + lum * desat) >> 8;
         b = (b * sat_keep + lum * desat) >> 8;
 
-        // A midtone lift leaves black markings and bright scale highlights intact.
-        if (fill) {
-            r += (r * (255 - r) * fill) >> 16;
-            g += (g * (255 - g) * fill) >> 16;
-            b += (b * (255 - b) * fill) >> 16;
+        // Keep dark shell bands and leaf edges in silhouette on brighter substrate.
+        int lift = fill;
+        if (!fish) {
+            int contrast_weight = clampi(128 + 3 * (lum - backdrop_luma), 0, 256);
+            lift = (fill * contrast_weight) >> 8;
         }
+        r += (r * (255 - r) * lift) >> 16;
+        g += (g * (255 - g) * lift) >> 16;
+        b += (b * (255 - b) * lift) >> 16;
 
         // Apply water ambient + circadian light
         r = (r * mul_r) >> 8;

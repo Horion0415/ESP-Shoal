@@ -341,7 +341,7 @@ typedef struct {
     const uint16_t *plate;
     const uint16_t *raw_pal;
     int scene, x, y;
-    uint8_t r_gain, g_gain, b_gain;
+    uint8_t r_gain, g_gain, b_gain, night_factor;
     bool valid;
     uint16_t pal[256];
 } FaunaPalCache;
@@ -364,13 +364,13 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
     int caustic_amp = 0;
     if (opt && light && obj_idx >= 0 && obj_idx < SHOAL_FAUNA_OBJECTS) {
         FaunaPalCache *pc = &s_fauna_pal_cache[obj_idx];
-        int cx = (p->x + p->w / 2) & ~7, cy = (p->y + p->h / 2) & ~7;
+        int cx = (p->x + p->w / 2 + src_ox) & ~7, cy = (p->y + p->h / 2) & ~7;
         if (!pc->valid || pc->plate != plate || pc->raw_pal != base_colors ||
-            pc->scene != (int)scene || pc->r_gain != light->r_gain ||
-            pc->g_gain != light->g_gain || pc->b_gain != light->b_gain ||
+            pc->scene != (int)scene || pc->night_factor != light->night_factor ||
+            pc->r_gain != light->r_gain || pc->g_gain != light->g_gain || pc->b_gain != light->b_gain ||
             pc->x != cx || pc->y != cy) {
             uint8_t env_rgb[3];
-            shoal_optics_sample_env_wide(plate, plate_w, src_ox, cx, cy, env_rgb);
+            shoal_optics_sample_env_wide(plate, plate_w, 0, cx, cy, env_rgb);
             float z_est = p->model == M_SHARK ? -115.f : (p->behind ? -55.f : 42.f);
             if (p->model == M_JELLYFISH) {
                 ShoalLightingState glow_light = *light;
@@ -395,6 +395,7 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
             pc->scene = (int)scene;
             pc->x = cx;
             pc->y = cy;
+            pc->night_factor = light->night_factor;
             pc->r_gain = light->r_gain;
             pc->g_gain = light->g_gain;
             pc->b_gain = light->b_gain;
