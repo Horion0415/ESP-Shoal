@@ -1,14 +1,22 @@
-# ESP-Shoal
+# ESP-Shoal v2
 
-A **1024 × 600** freshwater aquarium for ESP32-S31, ESP32-P4 and the ESP-GSP desktop simulator. Fish swim through planted cover and sift sand alongside a musk turtle, shrimp and snails. A bull shark sometimes crosses the river mouth. Both boards and the native GSP simulator share a fixed-step C world, perspective-scaled fish and an RGB565 Canvas renderer.
+A **1024 × 600** biomimetic freshwater & marine coral reef aquarium for **ESP32-P4**, **ESP32-S31**, and the native **ESP-GSP Studio** desktop simulator.
 
-![ESP-Shoal desktop aquarium](docs/preview.jpg)
+Every creature is optically fused into the water column via per-entity Beer-Lambert depth absorption, habitat ambient transmission, 4-point local background bounce coupling, real-time height-attenuated substrate cast shadows, multi-layer soft-feathered depth occlusion, continuous C/S spine curvature, and 60 Hz Voronoi scrolling caustics. Full v2 packs load on demand from **4-bit SDMMC microSD** cards so firmware stays lean (~1.7 MB, 79% partition free) and users can add new fish or habitats without recompiling.
 
-[Feeding close-ups in slow motion (14 s)](docs/feeding.mp4) · [Courtship, fry and a river visitor (26 s)](docs/aquarium.mp4)
+![ESP-Shoal v2 Wood Showcase](docs/preview-showcase.jpg)
+![ESP-Shoal v2 Coral Reef](docs/preview-reef.jpg)
 
-## Run the simulator
+## Highlights
 
-Install Python 3.10 or newer with venv and pip, Git, CMake 3.22 or newer, and a C compiler. The first run downloads the official GSP 1.12.1 simulator, GSPC 0.13.0, and the pinned public C bridge.
+- **4 Living Habitats**: Planted Driftwood (`WOOD`), White-Sand Riverbank (`RIVER`), Tannin Blackwater (`AMBER`), and **Tropical Coral Reef (`REEF`)**.
+- **14 High-Detail Fish Species** (6 classic + 8 showcase/marine): Red Turquoise Discus, Altum Angelfish, Halfmoon Betta, Golden Bristlenose Pleco, Ocellaris Clownfish, Regal Blue Tang, Hawaiian Yellow Tang, Lyretail Anthias, Neon Tetra, Cherry Barb, Harlequin Rasbora, Honey Gourami, Bronze Cory (with albino morph), and Panda Cory.
+- **Rich Ecosystem Wildlife**: Common Musk Turtle, Cherry Shrimp, Bamboo Filter Shrimp, Horned Nerite & Malaysian Trumpet Snails, Bull Shark (river estuary visitor), plus Reef-native **Rose Bubble-Tip Sea Anemones** (Clownfish hosts), pulsing bioluminescent **Moon Jellyfish**, and gliding **Blue-Spotted Ribbontail Stingray** (reef visitor).
+- **Rich Interactions**: 4 food types (`PELLET`, `FLAKE`, `WAFER`, `LIVE` brine shrimp), **press-and-drag glass lure** (curious fish follow your finger), knock-glass startle & rare visitor summons, circadian lighting (`AUTO / DAWN / DAY / DUSK / NIGHT`), air-stone bubble stream, glass micro-algae growth & Pleco grazing loop, multi-species breeding, custom fish composition (up to 24 fish), and persistent SD-card save/load.
+
+## Run ESP-Shoal Studio (Desktop Simulator)
+
+Install Python 3.10+ with `venv` and `pip`, Git, CMake 3.22+, and a C compiler. First run fetches Espressif's official GSP 1.12.1 simulator, GSPC 0.13.0, and the pinned C bridge.
 
 ```sh
 git clone https://github.com/Horion0415/ESP-Shoal.git
@@ -16,95 +24,65 @@ cd ESP-Shoal
 python3 simulator/run.py
 ```
 
-The browser viewer targets 60 FPS. Turn on the **3×** lens and point at a fish while feeding. Press Ctrl+C in the terminal to stop. To try eleven fish at 30 FPS with a repeatable seed, run
+ESP-Shoal Studio launches the native GSP backend with a live workbench:
+- **Habitat & Optics**: instant scene/stock switching, circadian time scrubber, water current slider, diffuser bubbles, algae ecosystem, 4 food kinds, rare visitor & breeding triggers.
+- **Species Composer**: drop any of the 14 species into the live tank, remove individuals, or lock the **3× / 5× tracking lens** onto a swimming fish.
+- **Playback & Profiler**: pause, `+1F`/`+5F` single-step, `0.25×`–`4×` speed, depth/terrain/vector overlays, live GSP dirty-rect heatmap, and draw-time / dirty-area budget gauges.
+- **SD Card & DIY**: hot-reload edited packs, save/load tank state, and one-click export to a FAT32-ready `/sdcard/shoal/` directory.
+
+## Build & Deploy to Boards (with 4-bit microSD)
+
+Both boards mount a FAT32 microSD card at `/sdcard` and load `/sdcard/shoal/` on demand into PSRAM (keeping firmware at ~1.7 MB).
+
+| Target | Board | Panel | microSD (4-bit SDMMC, 40 MHz) | Tested ESP-IDF |
+| --- | --- | --- | --- | --- |
+| `esp32p4` | ESP32-P4 Function EV Board v3.1 | EK79007, 2-lane MIPI-DSI | Slot 0 IO MUX (`CLK=43 CMD=44 D0..3=39..42`), on-chip LDO4 | `release/v6.1` (`1c8a2fe`) |
+| `esp32s31` | ESP32-S31-HMI-Series | HX8282, 16-bit parallel RGB | Slot 0 (`CLK=24 CMD=25 D0..3=20..23`, `PWR=GPIO39L`) | `v6.1` (`fff9895`) |
 
 ```sh
-python3 simulator/run.py --school-size 10 --seed 42 --port 0 --fps 30
-```
-
-## Play
-
-Tap the three controls at the top left to cycle the habitat, stock and interaction. In shallow water, watch a cory lower its mouth to the sand and send grains upward. Fish brush rooted leaves aside. A tap sends a damped disturbance across nearby leaf tips and sunlit surfaces.
-
-| Control | Choices |
-| --- | --- |
-| Habitat | Planted driftwood, white-sand riverbank, tannin-stained blackwater |
-| Stock | A mixed community or six species-focused groups: neon tetra, cherry barb, harlequin rasbora, honey gourami, bronze cory and panda cory |
-| **FEED** | Tap where you want four pellets to fall. Watch a fish open its jaw, draw a pellet to its lips and close its mouth. Settled food can attract shrimp. |
-| **KNOCK** | Tap the glass near an animal. Fish dart toward cover, shrimp flick away and a nearby turtle dives. |
-| **FORAGE** | Get eight pellets eaten in 45 seconds. Tap again after the round to restart. |
-
-### Watch a brood grow
-
-In **MIXED** or **NEON**, feed several red-and-blue neon tetras and leave the glass quiet. Once a mature male and female have both eaten, they approach the same plant. Follow the badge from **COURTING** through **EGGS**, **LARVAE** and **FRY**. Under the accelerated clock, eggs take 32 seconds to hatch, larvae start swimming after another 14 seconds, and up to two juveniles join the school 34 seconds later. A brief **SCHOOL** count confirms their arrival. Each habitat keeps its own young when you switch scenes. A restart starts a new aquarium.
-
-A tank can hold 16 swimming fish, with up to four recruited young per habitat. Revisit the **BRONZE** stock after raising a brood there to discover a pale albino bronze cory. Earlier visits have a one-in-sixteen chance of including this colour morph. To see the rare visitor, watch **RIVER**, or select **KNOCK** and tap the upper-right open water three times in quick succession. The bull shark crosses the far channel for about 16 seconds. These habitats are imagined exhibits. Bull sharks do enter real estuaries and rivers. [Florida Museum species account](https://www.floridamuseum.ufl.edu/discover-fish/species-profiles/bull-shark/)
-
-## Build for a board
-
-Activate the ESP-IDF revision listed for your board below. The project declares `espressif/esp-gsp: "^1.12.1"` and includes a dependency lock for each target. The Canvas submits frames through GSP's ESP-LCD adapter. [Component Registry](https://components.espressif.com/components/espressif/esp-gsp)
-
-| IDF target | Board | Panel | Tested ESP-IDF |
-| --- | --- | --- | --- |
-| `esp32p4` | ESP32-P4 v3.1 | EK79007, two-lane MIPI-DSI | [release/v6.1 at 1c8a2fe](https://github.com/espressif/esp-idf/commit/1c8a2feb8132737d08425a00a05b729c861c32e6) |
-| `esp32s31` | ESP32-S31-HMI-Series | HX8282, parallel RGB | [v6.1](https://github.com/espressif/esp-idf/releases/tag/v6.1) |
-
-```sh
-python -m pip install esp-gsp-tools==0.1.2
+# ESP32-P4
 idf.py set-target esp32p4
-idf.py build
-idf.py -p /dev/ttyACM0 flash monitor
-```
+idf.py build flash
 
-ESP-IDF v6.1 lists the S31 as a preview target. In a fresh checkout, run:
-
-```sh
+# ESP32-S31 (preview target in ESP-IDF v6.1)
 idf.py --preview set-target esp32s31
-idf.py --preview build
-idf.py --preview -p /dev/ttyUSB0 flash monitor
+idf.py --preview build flash
 ```
 
-Use the UART port for your board. A full flash installs the project's bootloader, partition table and application. The factory slot is `0x7f0000` bytes on a 16 MB flash configuration. Use `idf.py menuconfig` → **ESP-Shoal** to change the animation target. Serial commands include `scene`, `stock`, `mode`, `feed 500 180`, `startle 500 180`, `rate 30` and `rate 60`.
+### Sync the v2 Asset Pack to microSD
 
-The S31 defaults to triple-buffered partition rendering and a 36 MHz RGB pixel clock. LCD DMA uses 128-byte bursts with bounce buffers disabled. Code and read-only assets use PSRAM XIP. To update an existing S31 configuration, select **Triple-buffered partition rendering** and set **HX8282 pixel clock** to 36 in the ESP-Shoal menu. Double-buffered dirty-area rendering at 40 MHz is also available. The P4 uses MIPI-DSI and two 48-line GSP draw buffers.
-
-### Measured frame rates
-
-The stock aquarium runs at 1024 × 600 with a 60 FPS target. Each board ran eleven 10-second windows across three habitats, including repeated feeding and a shark encounter.
-
-| Platform | Measured FPS | Workload |
-| --- | ---: | --- |
-| GSP desktop simulator | 56.53–56.92 | Three sets of 500 consecutive frames received on localhost in mixed driftwood. No gaps in the frame sequence. |
-| ESP32-P4 | 53.08–59.92 | Dense driftwood feeding ran at 59.46–59.82. The two river windows with the shark ran at 54.16 and 53.08. |
-| ESP32-S31 | 42.08–42.26 | Dense driftwood feeding ran at 42.18–42.19. The 95th-percentile frame interval was 24 ms in all eleven windows. |
-
-Board FPS counts completed GSP frames. S31 VSYNC measured 42.09–42.28 Hz at the pin, with zero reported underruns. Optical FPS was not measured.
-
-## Make it yours
-
-Open the repository in Codex and invoke `$esp-shoal-diy` to change a fish or habitat. The English [DIY skill](.agents/skills/esp-shoal-diy/SKILL.md) is also a standalone guide. To replay feeding and capture native PNGs in a new report directory, run
+Copy `assets/v2/` to `/shoal` on your FAT32 microSD card, or sync directly over USB/UART without unplugging the card:
 
 ```sh
-python3 simulator/run.py --scenario simulator/scenarios/feeding.json --report-dir reports/feeding
+# ESP32-P4 (USB-Serial/JTAG, ~375 KiB/s)
+python3 tools/sync_sdcard.py --port /dev/ttyACM4 --pack assets/v2
+
+# ESP32-S31 (UART with temporary 921600 baud boost, ~80 KiB/s)
+python3 tools/sync_sdcard.py --port /dev/ttyUSB2 --fast-baud 921600 --pack assets/v2
 ```
 
-| Change | Entry point |
-| --- | --- |
-| Species mix, speed and schooling traits | [Fish catalog](components/shoal_core/shoal_catalog.c) |
-| Swimming and food capture | [Movement](components/shoal_core/shoal.c) and [feeding](components/shoal_core/shoal_feeding.c) |
-| Bottom dwellers, plant contacts and depth layers | [Benthic life](components/shoal_core/shoal_life.c) |
-| Turtle, river visitor and other wildlife | [Fauna](components/shoal_core/shoal_fauna.c) and [sprite sources](assets/fauna/README.md) |
-| Nest sites, life stages and carrying capacity | [Habitat ecology](components/shoal_core/shoal_ecology.c) |
-| Leaf motion and underwater lighting | [Animation](components/shoal_core/shoal_water.c) and [editable leaf paths and light masks](tools/pack_water.py) |
-| Depth, occlusion or the tank controls | [RGB565 renderer](components/shoal_core/shoal_render.c) |
-| Artwork | [Asset guide](assets/README.md) |
-| New display or input hardware | [LCD adapter](main/shoal_display.c) and [touch driver](main/shoal_touch.c) |
+Serial commands include `scene [n]`, `stock [n]`, `mode`, `food 0..3`, `light 0..4`, `diffuser 0/1`, `algae 0/1`, `visitor`, `breed`, `spawn N`, `hud 0/1`, `feed x y`, `startle x y`, `save`, `load`, `sdinfo`, `sdls`, `sdreload`, `rate 30/60`, and `pclk M` (S31).
 
-When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 156 KiB free on S31 and 169 KiB on P4.
+### Measured Hardware Performance (1024 × 600, SD-Backed v2 Pack)
 
-Both frontends compile [the same GSP scene](scenes/aquarium.json). Each advances the world at 60 fixed steps per second and redraws changed areas. The browser displays GSPF frames and forwards pointer input. The [session launcher](simulator/gsp_session.py) can run other native GSP backends with the official viewer.
+| Platform | Wood Mixed (8 fish) | Wood Exotic (Discus/Angel/Betta/Pleco) | Coral Reef Day + Stingray | Coral Reef Night (Moonlight) | Free PSRAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **ESP32-P4** (MIPI-DSI) | **55.07 FPS** (`draw 9.5 ms`) | **47.06 FPS** (`draw 12.8 ms`) | **43.49 FPS** (`draw 13.3 ms`) | **47.13 FPS** (`draw 12.1 ms`) | **15.0–17.0 MB** |
+| **ESP32-S31** (RGB 36 MHz) | **39.3–42.0 FPS** (`draw 12.8 ms`) | **41.81 FPS** (`draw 15.7 ms`) | **38.2–40.2 FPS** (`draw 15.5 ms`) | **42.18 FPS** (`draw 14.8 ms`) | **3.0–5.4 MB** |
 
-Run the host regression for feeding, breeding, habitat residency, the river encounter, occlusion and partial redraws.
+S31 runs at 36 MHz RGB PCLK (42.2 Hz VSYNC), DMA burst 128, bounce buffer disabled, PSRAM XIP enabled, with **zero LCD underruns** across all habitats, stock switches, feeding, and circadian transitions.
+
+## Make It Yours (DIY)
+
+See [the DIY skill](.agents/skills/esp-shoal-diy/SKILL.md) and [the asset guide](assets/README.md). To rebuild the full v2 SD pack from editable artwork:
+
+```sh
+python -m pip install -r tools/requirements.txt
+python tools/pack_fauna.py
+python tools/pack_shoal.py
+```
+
+Run host regression tests (legacy v1 + feeding + v2 SD pack, soft depth occlusion, circadian grading, save/load):
 
 ```sh
 cmake -S tests -B build-host

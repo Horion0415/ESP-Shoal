@@ -11,6 +11,7 @@ compile_commands.json
 
 # Local simulator reports and tool caches
 /reports/
+/exports/
 /.cache/
 .venv/
 __pycache__/

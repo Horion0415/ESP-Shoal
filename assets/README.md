@@ -1,27 +1,27 @@
-# Aquarium assets
+# Aquarium assets (ESP-Shoal v2)
 
-The habitat images and animal cutouts are original AI-generated artwork for ESP-Shoal. The editable inputs and generated runtime files are included. To the extent the contributors hold rights in the artwork, they provide it under the repository's Apache-2.0 license.
+All habitat plates, fish cutouts, turning sheets, and wildlife sprites are original AI-generated artwork provided under the repository's Apache-2.0 license.
 
-| Input | Runtime format |
-| --- | --- |
-| `habitat.jpg`, `riverbank.jpg`, `blackwater.jpg` | 1024 × 600 little-endian RGB565, with dithering. Each foreground mask uses one bit per pixel, most significant bit first. |
-| Six side views and [turning reference sheets](fish-views/README.md) | SHL4 atlas with a 256-color RGB565 palette per species, 11 views and 8 tail phases. Frames carry their centerline, crop and four-bit alpha. SHL3 inputs also load. |
-| `life/*.png` | Small native sprites for shrimp, snails and rooted plants. |
-| [`fauna/*.png`](fauna/README.md) | Palette and alpha spans for the turtle, shark, filter shrimp, trumpet snail and Java fern. |
+## Unified v2 Pack Layout (`assets/v2/` → `/sdcard/shoal/`)
 
-To replace a fish, supply a transparent right-facing side view and its six matching turning references. Keep the species order in `tools/pack_fish.py` and `components/shoal_core/shoal_catalog.h` aligned. Align the multi-view lip positions in `shoal_catalog.c` with the new mouth and update its viewer thumbnail and field guide entry. For a new background, trace the foreground geometry in [the habitat packer](../tools/pack_habitat.py) so fish can swim behind it. Place the [snail paths and plant roots](../components/shoal_core/shoal_life.c) on the new plate.
+`tools/pack_shoal.py` compiles all editable artwork into a self-contained, zero-recompile pack readable by both **ESP-Shoal Studio** (`--assets-dir assets/v2`) and **ESP32-P4 / ESP32-S31** (`/sdcard/shoal/`):
 
-For moving foliage, trace each leaf midrib or hanging root from anchor to tip in [pack_water.py](../tools/pack_water.py). Each point gives a scan coordinate, a centre and a half-width in native pixels. Adjust the lighting polygons to follow sunlit rock, substrate or surface reflections. Run the water packer after rebuilding the habitat plates.
+- `pack.bin` (`SHP2` binary manifest) & `pack.json` (Studio UI metadata)
+- `habitats/<id>/`:
+  - `plate.rgb565` — `1024 × 600` Bayer-dithered little-endian RGB565 backdrop
+  - `depth.bin` — `1024 × 600` soft multi-layer depth-alpha map (high 4 bits = depth layer `0..15`, low 4 bits = anti-aliased edge alpha `0..15`)
+  - `mask.bin` — `1024 × 600` 1-bit compatibility occluder mask
+  - `habitat.bin` (`SHH2`) — water optics (`ambient`, `fog`, `fog_strength`, `caustic_power`, `sun_dx`, `current_vx`, `is_marine`, diffuser position), 9-point substrate contour, and default stock
+- `species/<id>.sh5` (`SHL5` self-contained single-species binary):
+  - Per-species tile dimensions (up to `192 × 128`), 11 yaw views × 8 swim phases, 9 alpha-weighted midline centers, behavioral flags (`BOTTOM`, `SCHOOLING`, `MARINE`, `SURFACE_BREATHER`, `GLASS_GRAZER`, `ANEMONE_HOST`, `CENTERPIECE`, `CAN_BREED`), calibrated lip landmarks, and a 256-color RGB565 palette.
+- Legacy v1 files (`habitat.rgb565`, `riverbank.rgb565`, `blackwater.rgb565`, `*-mask.bin`, `fish-atlas.bin`) remain supported for Flash-only fallback builds (`CONFIG_SHOAL_ASSETS_FLASH=y`) and regression tests.
 
-To reproduce the shipped assets, run the packers from the repository root in a Python virtual environment.
+## Rebuilding Packs
 
 ```sh
 python -m pip install -r tools/requirements.txt
-python tools/pack_fish.py
-python tools/pack_habitat.py
-python tools/pack_life.py
-python tools/pack_fauna.py
-python tools/pack_water.py
+python tools/pack_fauna.py    # Freshwater & marine wildlife (turtle, shark, anemone, jellyfish, stingray, shrimp, snail, fern)
+python tools/pack_shoal.py    # Full 4-habitat, 14-species v2 SD pack -> assets/v2/
 ```
 
-To compare a pack without replacing the stock files, copy the three `.rgb565` plates, three matching `*-mask.bin` files and `fish-atlas.bin` to one directory. Run `python3 simulator/run.py --assets-dir PATH` from the repository root. Leaf cutouts, lighting masks and small wildlife sprites are compiled into the backend. Rebuild those when changing a habitat layout. Stock board firmware reads its assets from flash. A custom SD-backed board port can preload an atlas or active habitat into PSRAM and supply the buffers through `ShoalAssets`.
+Legacy packers (`pack_fish.py`, `pack_habitat.py`, `pack_life.py`, `pack_water.py`) remain available when rebuilding Flash-embedded fallback material.
