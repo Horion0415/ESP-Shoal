@@ -94,9 +94,11 @@ typedef struct {
 } ShoalFood;
 
 typedef struct {
-    float x, y, z, vy, radius, phase, age;
+    float x, y, z, vy, radius;
+    union { float phase; float surface_age; }; // Rise wobble or time since the film broke.
+    float age;
     uint8_t kind;  // 0=diffuser, 1=plant pearling, 2=mouth bubble
-    bool active;
+    bool active, surfaced;
 } ShoalBubble;
 
 typedef struct {

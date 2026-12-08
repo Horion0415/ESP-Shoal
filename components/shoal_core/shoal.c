@@ -36,20 +36,11 @@ static float angle_error(float to, float from)
 
 void shoal_emit_bubble(Shoal *s, float x, float y, float z, float radius, uint8_t kind)
 {
-    int slot = -1;
-    float oldest = -1.f;
-    for (int i = 0; i < SHOAL_MAX_BUBBLES; ++i) {
-        if (!s->bubbles[i].active) {
-            slot = i;
-            break;
-        }
-        if (s->bubbles[i].age > oldest) {
-            oldest = s->bubbles[i].age;
-            slot = i;
-        }
-    }
-    if (slot < 0)
-        return;
+    // Keep one slot available for a gulp or a food impact. In-flight bubbles finish their rise.
+    int capacity = kind == 2 ? SHOAL_MAX_BUBBLES : SHOAL_MAX_BUBBLES - 1;
+    int slot = 0;
+    while (slot < capacity && s->bubbles[slot].active) ++slot;
+    if (slot == capacity) return;
     s->bubbles[slot] = (ShoalBubble){
         .x = limit(x, 8.f, SHOAL_WIDTH - 8.f),
         .y = limit(y, 18.f, SHOAL_HEIGHT - 8.f),
@@ -68,9 +59,9 @@ static void step_bubbles(Shoal *s, float dt)
     const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
     float cur = s->life.current_speed * .85f;
 
-    // Tight vertical champagne bubble plume + subtle organic plant/coral pearling micro-bubbles!
+    // A larger air bead overtakes smaller ones in the same diffuser stream.
     if (s->diffuser_on && opt->diffuser_x > 0) {
-        float rate = 2.6f + 1.4f * s->current_scale;
+        float rate = 1.15f + .18f * s->current_scale;
         if (random_unit(s) < rate * dt) {
             float bx = (float)opt->diffuser_x + (random_unit(s) - 0.5f) * 12.f;
             float by = (float)opt->diffuser_y + (random_unit(s) - 0.5f) * 4.f;
@@ -79,7 +70,7 @@ static void step_bubbles(Shoal *s, float dt)
             shoal_emit_bubble(s, bx, by, bz, rad, 0);
         }
     }
-    if (s->v2_optics && s->scene_count > SHOAL_SCENES && random_unit(s) < 0.70f * dt) {
+    if (s->v2_optics && s->scene_count > SHOAL_SCENES && random_unit(s) < .34f * dt) {
         // Real planted-tank & coral-reef oxygen pearling micro-bubbles rising from driftwood/stems/coral!
         static const int16_t pearl_xy[4][2] = {{680, 320}, {285, 310}, {790, 340}, {755, 345}};
         int sc = s->scene >= 0 && s->scene < 4 ? s->scene : 0;
@@ -93,12 +84,22 @@ static void step_bubbles(Shoal *s, float dt)
         if (!b->active)
             continue;
         b->age += dt;
-        b->vy = fminf(92.f, b->vy + 14.f * dt);
+        if (b->surfaced) {
+            b->surface_age += dt;
+            if (b->surface_age >= .55f)
+                b->active = false;
+            continue;
+        }
+        b->vy = fminf(54.f + 11.f * b->radius, b->vy + 14.f * dt);
         float wobble = sinf(b->age * (4.2f + b->radius * 0.6f) + b->phase) * (4.5f + b->radius * 1.6f);
         b->x += (cur * 0.25f + wobble) * dt;
         b->y -= b->vy * dt;
-        if (b->y <= 14.f || b->x < 4.f || b->x >= SHOAL_WIDTH - 4.f || b->age > 14.f) {
+        if (b->x < 4.f || b->x >= SHOAL_WIDTH - 4.f || b->age > 14.f) {
             b->active = false;
+        } else if (b->y <= 14.f) {
+            b->y = 14.f;
+            b->surfaced = true;
+            b->surface_age = 0.f;
         }
     }
 }

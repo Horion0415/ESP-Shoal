@@ -35,3 +35,8 @@ add_executable(fin_motion_test fin_motion.c)
 target_link_libraries(fin_motion_test PRIVATE shoal_core)
 add_test(NAME fin_motion COMMAND fin_motion_test)
 set_tests_properties(fin_motion PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+add_executable(bubble_surface_test bubble_surface.c)
+target_link_libraries(bubble_surface_test PRIVATE shoal_core)
+add_test(NAME bubble_surface COMMAND bubble_surface_test)
+set_tests_properties(bubble_surface PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")

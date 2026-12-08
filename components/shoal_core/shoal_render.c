@@ -1039,6 +1039,49 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
     }
 }
 
+static ShoalFootprint bubble_footprint(const Shoal *s, const ShoalBubble *b)
+{
+    int cx = (int)b->x + cam_dx_for_z(s->cam_x, b->z);
+    int cy = (int)(b->y + b->z * .12f) + cam_dy_for_z(s->cam_y, b->z);
+    int r = (int)(b->radius + .5f);
+    int rx = r, ry = r;
+    unsigned key = (unsigned)r;
+    if (b->surfaced) {
+        int step = (int)(b->surface_age * 24.f);
+        if (step > 12) step = 12;
+        rx = r + 1 + step * (26 - step) * (r + 3) / 75;
+        ry = (rx + 4) / 5;
+        key = 256u + (unsigned)step;
+    }
+    return (ShoalFootprint){cx - rx, cy - ry, 2 * rx + 1, 2 * ry + 1, key};
+}
+
+static void draw_surface_crest(const Shoal *s, const ShoalBackdrop *bg, const ShoalBubble *b,
+                               const ShoalFootprint *box, Clip *c, bool skip_occ,
+                               uint16_t glint, uint16_t shade)
+{
+    // The advancing crest catches light on the far rim and leaves a dim near rim.
+    static const uint8_t arc[17] = {16,16,16,16,15,15,15,14,14,13,12,12,11,9,8,6,0};
+    int rx = box->w / 2, ry = box->h / 2, cx = box->x + rx, cy = box->y + ry;
+    int step = (int)box->pose - 256;
+    int alpha = 10 - step * 3 / 4;
+    int left = box->x > c->x ? box->x : c->x;
+    int right = cx + rx < c->r - 1 ? cx + rx : c->r - 1;
+    for (int x = left; x <= right; ++x) {
+        int dx = x - cx;
+        int dy = (ry * arc[abs(dx) * 16 / rx] + 8) / 16;
+        for (int side = -1; side <= 1; side += 2) {
+            int y = cy + side * dy;
+            if (y < c->y || y >= c->b || (!dy && side > 0)) continue;
+            unsigned visibility = skip_occ ? 15u : occlusion_visibility(bg, x, y, b->z, s->v2_optics);
+            // Grazing reflections brighten one shoulder of the ring, not its entire perimeter.
+            int weight = side < 0 ? alpha - abs(dx + rx / 3) * 3 / rx : alpha / 2;
+            if (weight <= 0 || !visibility) continue;
+            dot(c, x, y, side < 0 ? glint : shade, (unsigned)weight * visibility / 15u);
+        }
+    }
+}
+
 static void draw_bubbles_range(const Shoal *s, const ShoalBackdrop *bg, const ShoalLightingState *light,
                                Clip *c, float z_min, float z_max, bool skip_occ)
 {
@@ -1050,12 +1093,14 @@ static void draw_bubbles_range(const Shoal *s, const ShoalBackdrop *bg, const Sh
         const ShoalBubble *b = &s->bubbles[i];
         if (!b->active || b->z < z_min || b->z >= z_max)
             continue;
-        int cx = (int)b->x + cam_dx_for_z(s->cam_x, b->z);
-        int cy = (int)(b->y + b->z * 0.12f) + cam_dy_for_z(s->cam_y, b->z);
-        int r = (int)(b->radius + 0.5f);
-        if (r < 1) r = 1;
-        if (cx + r + 1 < c->x || cx - r - 1 >= c->r || cy + r + 1 < c->y || cy - r - 1 >= c->b)
+        ShoalFootprint box = bubble_footprint(s, b);
+        if (box.x + box.w <= c->x || box.x >= c->r || box.y + box.h <= c->y || box.y >= c->b)
             continue;
+        if (b->surfaced) {
+            draw_surface_crest(s, bg, b, &box, c, skip_occ, glint_col, rim_col);
+            continue;
+        }
+        int r = box.w / 2, cx = box.x + r, cy = box.y + r;
         int r2 = r * r;
         int inner2 = (r - 1) * (r - 1);
         for (int dy = -r; dy <= r; ++dy) {
@@ -1522,15 +1567,8 @@ void shoal_frame_footprints(const Shoal *s, const ShoalAssets *a, ShoalFootprint
     }
     for (int i = 0; i < SHOAL_MAX_BUBBLES; ++i) {
         const ShoalBubble *b = &s->bubbles[i];
-        if (b->active) {
-            int r = (int)(b->radius + 0.5f) + 1;
-            int cx = (int)b->x + cam_dx_for_z(s->cam_x, b->z);
-            int cy = (int)(b->y + b->z * 0.12f) + cam_dy_for_z(s->cam_y, b->z);
-            out[SHOAL_BUBBLE_SLOT + i] = (ShoalFootprint){
-                (int16_t)(cx - r), (int16_t)(cy - r), (int16_t)(2 * r + 1), (int16_t)(2 * r + 1),
-                (unsigned)r
-            };
-        }
+        if (b->active)
+            out[SHOAL_BUBBLE_SLOT + i] = bubble_footprint(s, b);
     }
     bool has_diorama = (a->scenes[s->scene].mid_layer.blob != NULL);
     shoal_life_footprints_3d(&s->life, s->scene, s->cam_x, has_diorama, out + SHOAL_LIFE_SLOT);
