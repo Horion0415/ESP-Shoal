@@ -1,30 +1,19 @@
-# Aquarium assets (ESP-Shoal)
+# Aquarium assets
 
-The original fish, habitat and wildlife artwork is provided under the repository’s Apache-2.0 license. The stock SD pack contains 4 habitats, 18 species and 14 stock presets.
+Studio reads [pack/](pack/) directly. To use the same artwork on a board, copy the **contents** of that directory to `/shoal/` on a FAT32 microSD card. The card should contain `/shoal/pack.bin`.
 
-## Pack layout (`assets/pack/` → `/sdcard/shoal/`)
+## Edit the pack
 
-`tools/pack_shoal.py` compiles all editable artwork into a self-contained, zero-recompile pack readable by both **ESP-Shoal Studio** (`--assets-dir assets/pack`) and **ESP32-P4 / ESP32-S31** (`/sdcard/shoal/`):
+- **Fish.** Start with a right-facing transparent PNG. In [pack_shoal.py](../tools/pack_shoal.py), edit its entry in `SPECIES_CATALOG` to set its swimming traits, preferred depth and food. `STOCKS_CATALOG` groups species into schools. Append new species to preserve existing indices.
+- **Habitats.** Supply a 1024 × 600 backdrop and edit `HABITATS_CATALOG` for the current, lighting and substrate. The default build keeps the supplied animation loops. Use `--still` to replace them with stills, or `--cinemagraph-dir DIR` with FFmpeg and one `<id>_cinemagraph.mp4` per habitat.
+- **Wildlife.** Artwork in [fauna/](fauna/) and [life/](life/) is compiled into the renderer. After editing it, run the matching `tools/pack_fauna.py` or `tools/pack_life.py` and rebuild. The six-view sheets in [fish-views/](fish-views/) show approaching fish on the top row and departing fish below.
 
-- `pack.bin` (`SHP2` binary manifest) & `pack.json` (Studio UI metadata)
-- `habitats/<id>/`:
-  - `plate.rgb565` — `1024 × 600` Bayer-dithered little-endian RGB565 backdrop
-  - `anim.shn` (SHAN) stores the synchronized animated patches for the stock plate.
-  - `depth.bin` — `1024 × 600` soft multi-layer depth-alpha map (high 4 bits = depth layer `0..15`, low 4 bits = anti-aliased edge alpha `0..15`)
-  - `mask.bin` — `1024 × 600` 1-bit compatibility occluder mask
-  - `habitat.bin` (`SHH2`) — water optics (`ambient`, `fog`, `fog_strength`, `caustic_power`, `sun_dx`, `current_vx`, `is_marine`, diffuser position), 9-point substrate contour, and default stock
-- `species/<id>.sh5` (`SHL5` self-contained single-species binary):
-  - Per-species tile dimensions (up to `192 × 128`), 11 yaw views × 8 swim phases, 9 alpha-weighted midline centers, behavioral flags (`BOTTOM`, `SCHOOLING`, `MARINE`, `SURFACE_BREATHER`, `GLASS_GRAZER`, `ANEMONE_HOST`, `CENTERPIECE`, `CAN_BREED`), calibrated lip landmarks, and a 256-color RGB565 palette.
-- Legacy v1 files (`habitat.rgb565`, `riverbank.rgb565`, `blackwater.rgb565`, `*-mask.bin`, `fish-atlas.bin`) remain supported for Flash-only fallback builds (`CONFIG_SHOAL_ASSETS_FLASH=y`) and regression tests.
-
-## Rebuilding Packs
+From the repository root, in a Python virtual environment:
 
 ```sh
 python -m pip install -r tools/requirements.txt
-python tools/pack_fauna.py    # Freshwater & marine wildlife (turtle, shark, anemone, jellyfish, stingray, shrimp, snail, fern)
-python tools/pack_shoal.py    # Full 4-habitat, 18-species SD pack -> assets/pack/
+python tools/pack_shoal.py
+python simulator/run.py --prepare
 ```
 
-Legacy packers (`pack_fish.py`, `pack_habitat.py`, `pack_life.py`, `pack_water.py`) remain available when rebuilding Flash-embedded fallback material.
-
-The default rebuild keeps each stock SHAN loop together with its first-frame plate. To replace the loops, supply your own MP4 inputs with `--cinemagraph-dir PATH` and FFmpeg on PATH. Use `--still` for still backgrounds. Use `--diorama` for custom 1120 × 600 layered art in `assets/diorama/<id>/` (`far.jpg`, `mid.png`, `fore.png`). The shipped 1024 × 600 scenes use depth maps.
+Launch Studio or choose **Reload** in an open session to inspect the result. Use **Export SD Pack** to copy the checked artwork to an empty directory.
