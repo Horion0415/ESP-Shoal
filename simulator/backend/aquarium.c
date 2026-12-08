@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "shoal.h"
+#include "shoal_damage.h"
 #define GSP_BUNDLE_ENABLE_RAW_IDS
 #include "bundle_gsp.h"
 #include "gsp_sim_bridge.h"
@@ -10,12 +10,15 @@
 
 static Shoal world;
 static ShoalAssets assets;
+static ShoalDamage damage;
+static ShoalRect changes[SHOAL_DAMAGE_MAX];
+static unsigned change_count;
 static bool pressed;
 static void *timer;
 static uint64_t previous_ms;
 static unsigned remainder;
 
-// The runner sets cwd to the immutable input asset directory.
+// The launcher selects the packed asset directory.
 static void *read_asset(const char *name, size_t expected_size, size_t *out_size)
 {
     FILE *file = fopen(name, "rb");
@@ -43,10 +46,20 @@ static void *read_asset(const char *name, size_t expected_size, size_t *out_size
 static void draw(const esp_gsp_canvas_surface_t *s, void *ctx)
 {
     (void)ctx;
-    if (s->pixel_format == ESP_GSP_CANVAS_PIXEL_RGB565) {
-        shoal_render(&world, &assets, s->pixels, (int)(s->stride_bytes / 2), s->x, s->y, s->width,
-                     s->height);
+    if (s->pixel_format != ESP_GSP_CANVAS_PIXEL_RGB565)
+        return;
+    uint16_t *pixels = s->pixels;
+    int stride = (int)(s->stride_bytes / sizeof(*pixels));
+    // The native bridge retains the full Canvas between draw callbacks.
+    if (!change_count || s->x || s->y || s->width != SHOAL_WIDTH || s->height != SHOAL_HEIGHT) {
+        shoal_render(&world, &assets, pixels, stride, s->x, s->y, s->width, s->height);
+    } else {
+        for (unsigned i = 0; i < change_count; ++i) {
+            ShoalRect r = changes[i];
+            shoal_render(&world, &assets, pixels + r.y * stride + r.x, stride, r.x, r.y, r.w, r.h);
+        }
     }
+    change_count = 0;
 }
 
 static void pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool down, void *ctx)
@@ -71,7 +84,18 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         shoal_step(&world, 1.0f / 60.0f);
         remainder -= 1000;
     }
-    (void)esp_gsp_canvas_invalidate(ui, GSP_AQUARIUM_BIND_HABITAT);
+    bool pending = change_count != 0;
+    change_count = shoal_damage_update(&damage, &world, &assets, changes);
+    if (pending) {
+        // A second tick arrived before the previous changes were drawn.
+        change_count = 1;
+        changes[0] = (ShoalRect){0, 0, SHOAL_WIDTH, SHOAL_HEIGHT};
+    }
+    for (unsigned i = 0; i < change_count; ++i) {
+        ShoalRect r = changes[i];
+        gsp_rect_t rect = {.x1 = r.x, .y1 = r.y, .x2 = r.x + r.w, .y2 = r.y + r.h};
+        esp_gsp_canvas_invalidate_dirty(ui, GSP_AQUARIUM_BIND_HABITAT, rect);
+    }
 }
 
 static void release_assets(void)
@@ -101,10 +125,13 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     }
     assets.atlas = read_asset("fish-atlas.bin", 0, &atlas_bytes);
     if (!shoal_atlas_valid(assets.atlas, atlas_bytes)) {
+        fprintf(stderr, "ESP-Shoal: invalid fish-atlas.bin (%zu bytes). Rebuild with tools/pack_fish.py.\n", atlas_bytes);
         release_assets();
         return ESP_GSP_FAIL;
     }
 
+    damage = (ShoalDamage){0};
+    change_count = 0;
     ShoalConfig config = shoal_default_config;
     const char *seed = getenv("SHOAL_SEED");
     const char *school_size = getenv("SHOAL_SCHOOL_SIZE");

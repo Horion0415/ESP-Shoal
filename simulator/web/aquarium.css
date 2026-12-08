@@ -136,7 +136,7 @@ footer {
   position: relative;
   box-shadow: 0 14px 45px #07151055;
 }
-canvas {
+#tank {
   display: block;
   width: 100%;
   height: auto;
@@ -173,7 +173,7 @@ canvas {
   place-items: center;
   background: #07140f;
 }
-.exhibit:fullscreen canvas {
+.exhibit:fullscreen #tank {
   max-height: 100vh;
   max-width: 100vw;
   width: auto;
@@ -349,7 +349,7 @@ article p {
     11px ui-monospace,
     monospace;
 }
-.exhibit:fullscreen canvas {
+.exhibit:fullscreen #tank {
   width: min(100vw, 170.67vh);
   height: auto;
 }
@@ -401,3 +401,19 @@ article p {
     max-width: min(1130px, calc((100vh - 286px) * 1.707));
   }
 }
+
+
+#detail {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: min(27%, 270px);
+  height: auto;
+  pointer-events: none;
+  border: 1px solid #d2d9bcad;
+  border-radius: 5px;
+  box-shadow: 0 3px 15px #07151080;
+}
+#detail[data-side="left"] { right: auto; left: 12px; }
+.glass #lens { font: 12px/1.4 system-ui; }
+#lens[aria-pressed="true"] { color: #14251c; background: #e1bc7f; }

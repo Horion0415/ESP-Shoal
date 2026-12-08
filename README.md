@@ -1,6 +1,6 @@
 # ESP-Shoal
 
-A **1024 × 600** freshwater aquarium for ESP32-S31, ESP32-P4 and the ESP-GSP desktop simulator. Schooling fish move through planted cover and bottom feeders sift sand. A musk turtle paddles between depth layers, shrimp forage and filter-feed, and two kinds of snails graze. A passing bull shark can appear in the river-mouth vista. The fixed camera shows depth through perspective, eleven fish views, moving fins and foreground occlusion. Both boards and the simulator run the same C simulation and RGB565 Canvas renderer.
+A **1024 × 600** freshwater aquarium for ESP32-S31, ESP32-P4 and the ESP-GSP desktop simulator. Fish swim through planted cover and sift sand alongside a musk turtle, shrimp and snails. A bull shark sometimes crosses the river mouth. Both boards and the native GSP simulator share a fixed-step C world, perspective-scaled fish and an RGB565 Canvas renderer.
 
 ![ESP-Shoal desktop aquarium](docs/preview.jpg)
 
@@ -16,7 +16,7 @@ cd ESP-Shoal
 python3 simulator/run.py
 ```
 
-The viewer opens in your browser and requests 60 FPS. Press Ctrl+C to stop it. Try eleven fish with a repeatable seed, or select a 30 FPS session.
+The browser viewer targets 60 FPS. Turn on the **3×** lens and point at a fish while feeding. Press Ctrl+C in the terminal to stop. To try eleven fish at 30 FPS with a repeatable seed, run
 
 ```sh
 python3 simulator/run.py --school-size 10 --seed 42 --port 0 --fps 30
@@ -24,13 +24,13 @@ python3 simulator/run.py --school-size 10 --seed 42 --port 0 --fps 30
 
 ## Play
 
-Tap the three controls at the top left to cycle the habitat, stock and interaction. In shallow water, watch a cory lower its mouth to the sand and send grains upward. A fish passing through rooted leaves pushes them aside. The desktop viewer also has controls below the tank.
+Tap the three controls at the top left to cycle the habitat, stock and interaction. In shallow water, watch a cory lower its mouth to the sand and send grains upward. Fish brush rooted leaves aside. A tap sends a damped disturbance across nearby leaf tips and sunlit surfaces.
 
 | Control | Choices |
 | --- | --- |
 | Habitat | Planted driftwood, white-sand riverbank, tannin-stained blackwater |
 | Stock | A mixed community or six species-focused groups: neon tetra, cherry barb, harlequin rasbora, honey gourami, bronze cory and panda cory |
-| **FEED** | Tap where you want four pellets to fall. Watch fish approach or let shrimp find them near the bed. |
+| **FEED** | Tap where you want four pellets to fall. Watch a fish open its jaw, draw a pellet to its lips and close its mouth. Settled food can attract shrimp. |
 | **KNOCK** | Tap the glass near an animal. Fish dart toward cover, shrimp flick away and a nearby turtle dives. |
 | **FORAGE** | Get eight pellets eaten in 45 seconds. Tap again after the round to restart. |
 
@@ -82,10 +82,16 @@ These figures measure software throughput. The S31 panel scans at approximately 
 
 ## Make it yours
 
+Open the repository in Codex and invoke `$esp-shoal-diy` to change a fish or habitat. The English [DIY skill](.agents/skills/esp-shoal-diy/SKILL.md) is also a standalone guide. To replay feeding and capture native PNGs in a new report directory, run
+
+```sh
+python3 simulator/run.py --scenario simulator/scenarios/feeding.json --report-dir /tmp/shoal-feeding
+```
+
 | Change | Entry point |
 | --- | --- |
 | Species mix, speed and schooling traits | [Fish catalog](components/shoal_core/shoal_catalog.c) |
-| Swimming, feeding and game rules | [Simulation](components/shoal_core/shoal.c) |
+| Swimming and food capture | [Movement](components/shoal_core/shoal.c) and [feeding](components/shoal_core/shoal_feeding.c) |
 | Bottom dwellers, plant contacts and depth layers | [Benthic life](components/shoal_core/shoal_life.c) |
 | Turtle, river visitor and other wildlife | [Fauna](components/shoal_core/shoal_fauna.c) and [sprite sources](assets/fauna/README.md) |
 | Nest sites, life stages and carrying capacity | [Habitat ecology](components/shoal_core/shoal_ecology.c) |
@@ -96,7 +102,7 @@ These figures measure software throughput. The S31 panel scans at approximately 
 
 When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 166 KiB free on S31 and 178 KiB on P4.
 
-Both frontends compile [the same GSP scene](scenes/aquarium.json). The browser displays GSPF frames from the official simulator and sends pointer events to its C backend. The device binds the same renderer to a direct-draw Canvas. Its damage tracker submits the old and new bounds of moving objects, so the GSP presenter can keep the rest of the tank in its framebuffer. Fish advance in fixed 1/60-second steps. Water effects update in staggered patches, independently of the fish and the LCD scan rate.
+Both frontends compile [the same GSP scene](scenes/aquarium.json). Each advances the world at 60 fixed steps per second and redraws changed areas. The browser displays GSPF frames and forwards pointer input. The [session launcher](simulator/gsp_session.py) can run other native GSP backends with the official viewer.
 
 Run the host regression for feeding, breeding, habitat residency, the river encounter, occlusion and partial redraws.
 

@@ -1,130 +1,23 @@
 #!/usr/bin/env python3
-"""Build and run the ESP-Shoal C backend in Espressif's GSP browser simulator."""
+# SPDX-License-Identifier: Apache-2.0
+"""Run the ESP-Shoal aquarium in Espressif's GSP simulator."""
 
 import argparse
-from contextlib import ExitStack
 import functools
-import hashlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import time
-import venv
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+from gsp_session import Backend, open_session
+
 ROOT = Path(__file__).resolve().parents[1]
-GSP_COMMIT = "53a328e0ab772480137dabb6a9ac11aaa04b7222"
-GSP_REMOTE = "https://github.com/espressif/esp-gsp.git"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "esp-shoal"
-
-
-def output(argv):
-    return subprocess.check_output(argv, text=True).strip()
-
-
-def source_checkout():
-    source = CACHE / "sdk" / GSP_COMMIT
-    if not source.exists():
-        source.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=source.parent) as scratch:
-            clone = Path(scratch) / "checkout"
-            subprocess.run(["git", "init", "-q", str(clone)], check=True)
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(clone),
-                    "fetch",
-                    "--quiet",
-                    "--depth",
-                    "1",
-                    GSP_REMOTE,
-                    GSP_COMMIT,
-                ],
-                check=True,
-            )
-            subprocess.run(
-                ["git", "-C", str(clone), "checkout", "-q", "--detach", GSP_COMMIT],
-                check=True,
-            )
-            if not source.exists():
-                clone.rename(source)
-    if output(["git", "-C", str(source), "rev-parse", "HEAD"]) != GSP_COMMIT:
-        raise ValueError(f"Unexpected GSP revision in {source}")
-    return source
-
-
-def tools():
-    manager = CACHE / "manager"
-    python = manager / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.exists():
-        venv.EnvBuilder(with_pip=True).create(manager)
-    check = subprocess.run(
-        [
-            python,
-            "-c",
-            "from importlib.metadata import version;"
-            "assert version('esp-gsp-tools') == '0.1.2'",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if check.returncode:
-        subprocess.run(
-            [python, "-m", "pip", "install", "esp-gsp-tools==0.1.2"], check=True
-        )
-    # The official manager verifies downloaded artifacts before publishing them.
-    result = []
-    for name, ver in (("gspc", "0.13.0"), ("sim", "1.12.1")):
-        result.append(output([python, "-m", "gsp.manager", "install", name, ver]))
-    return result
-
-
-def build():
-    for program in ("cmake", "git"):
-        if shutil.which(program) is None:
-            raise ValueError(f"Install {program} to run the simulator")
-    CACHE.mkdir(parents=True, exist_ok=True)
-    component = source_checkout()
-    gspc, sim = tools()
-    checkout_id = hashlib.sha256(os.fsencode(ROOT)).hexdigest()[:12]
-    out = CACHE / f"build-{checkout_id}"
-    subprocess.run(
-        [
-            "cmake",
-            "-S",
-            str(ROOT / "simulator/backend"),
-            "-B",
-            str(out),
-            f"-DESP_GSP_COMPONENT_DIR={component}",
-            f"-DGSPC_EXECUTABLE={gspc}",
-            "-DCMAKE_BUILD_TYPE=Release",
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "cmake",
-            "--build",
-            str(out),
-            "--config",
-            "Release",
-            "--parallel",
-            "4",
-            "--target",
-            "aquarium",
-        ],
-        check=True,
-    )
-    manifest = json.loads((out / "aquarium-Release.json").read_text())
-    return sim, manifest
 
 
 class Web(SimpleHTTPRequestHandler):
@@ -137,88 +30,55 @@ class Web(SimpleHTTPRequestHandler):
             super().do_GET()
 
 
-def stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-
-
 def host(args):
-    sim, manifest = build()
+    backend = Backend.prepare(ROOT / "simulator/backend", "aquarium")
+    env = {**os.environ, "SHOAL_SEED": str(args.seed), "SHOAL_FPS": str(args.fps)}
+    if args.school_size is not None:
+        env["SHOAL_SCHOOL_SIZE"] = str(args.school_size)
+    if args.scenario:
+        options = [
+            "--host",
+            backend.simulator,
+            "--socket-backend",
+            "--scenario",
+            args.scenario.resolve(),
+        ]
+        if args.report_dir:
+            options.extend(["--report-dir", args.report_dir.resolve()])
+        backend.run_tool("run.py", options, cwd=args.assets_dir, env=env)
+        return
+    manifest = backend.build()
     if args.prepare:
         return
     handler = functools.partial(Web, directory=str(ROOT / "simulator/web"))
     with (
         ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server,
-        tempfile.TemporaryDirectory(prefix="esp-shoal-") as session,
+        open_session(
+            backend, manifest, asset_dir=args.assets_dir, env=env, fps=args.fps
+        ) as session,
     ):
-        ready = Path(session) / "gsp.json"
-        command = [
-            sim,
-            "--bundle",
-            manifest["bundle"],
-            "--api-json",
-            manifest["api_json"],
-            "--backend-enable",
-            "--backend-required",
-            "--visual-listen",
-            "127.0.0.1:0",
-            "--api-listen",
-            "tcp://127.0.0.1:0",
-            "--fps",
-            "60",
-            "--frames",
-            "0",
-            "--ready-file",
-            str(ready),
-        ]
-        env = {**os.environ, "SHOAL_SEED": str(args.seed), "SHOAL_FPS": str(args.fps)}
-        if args.school_size is not None:
-            env["SHOAL_SCHOOL_SIZE"] = str(args.school_size)
-        with ExitStack() as children:
-            process = subprocess.Popen(command, cwd=ROOT / "assets", env=env)
-            children.callback(stop, process)
-            deadline = time.monotonic() + 40
-            while not ready.is_file():
-                if process.poll() is not None:
-                    raise RuntimeError(
-                        f"GSP host exited during startup ({process.returncode})"
-                    )
-                if time.monotonic() > deadline:
-                    raise RuntimeError("GSP host did not announce its endpoints")
-                time.sleep(0.05)
-            info = json.loads(ready.read_text())
-            backend = subprocess.Popen(
-                [manifest["executable"], "--endpoint", info["backend"]],
-                cwd=ROOT / "assets",
-                env=env,
-            )
-            children.callback(stop, backend)
-            address = urlsplit(info["browser"]).netloc
-            server.ws_url = f"ws://{address}/ws"
-            url = f"http://127.0.0.1:{server.server_port}/?" + urlencode(
-                {"ws": server.ws_url}
-            )
-            print(f"ESP-Shoal {url}\nGSP control {info['api']}", flush=True)
-            if args.ready_file:
-                args.ready_file.write_text(
-                    json.dumps({**info, "url": url, "ws": server.ws_url})
-                )
-            if not args.no_browser:
-                webbrowser.open(url)
-            server.timeout = 0.25
-            while process.poll() is None and backend.poll() is None:
-                server.handle_request()
-            if backend.returncode:
-                raise RuntimeError(
-                    f"Aquarium backend exited with code {backend.returncode}"
-                )
-            if process.returncode:
-                raise RuntimeError(f"GSP host exited with code {process.returncode}")
+        info, process, app = session
+        address = urlsplit(info["browser"]).netloc
+        server.ws_url = f"ws://{address}/ws"
+        url = f"http://127.0.0.1:{server.server_port}/?" + urlencode(
+            {"ws": server.ws_url}
+        )
+        print(f"ESP-Shoal {url}\nGSP control {info['api']}", flush=True)
+        if args.ready_file:
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=args.ready_file.parent, delete=False
+            ) as handle:
+                json.dump({**info, "url": url, "ws": server.ws_url}, handle)
+            Path(handle.name).replace(args.ready_file)
+        if not args.no_browser:
+            webbrowser.open(url)
+        server.timeout = 0.25
+        while process.poll() is None and app.poll() is None:
+            server.handle_request()
+        if app.returncode:
+            raise RuntimeError(f"Aquarium backend exited with code {app.returncode}")
+        if process.returncode:
+            raise RuntimeError(f"GSP host exited with code {process.returncode}")
 
 
 def main():
@@ -249,7 +109,24 @@ def main():
     parser.add_argument(
         "--ready-file", type=Path, help="write resolved local endpoints as JSON"
     )
+    parser.add_argument(
+        "--assets-dir",
+        type=Path,
+        default=ROOT / "assets",
+        help="directory of packed aquarium assets",
+    )
+    parser.add_argument(
+        "--scenario", type=Path, help="run an official GSP scenario and exit"
+    )
+    parser.add_argument("--report-dir", type=Path, help="new scenario report directory")
     args = parser.parse_args()
+    args.assets_dir = args.assets_dir.resolve()
+    if not args.assets_dir.is_dir():
+        parser.error("--assets-dir must be a directory")
+    if args.report_dir and not args.scenario:
+        parser.error("--report-dir requires --scenario")
+    if args.scenario and (args.prepare or args.ready_file):
+        parser.error("--scenario is a separate headless session")
     if not 0 <= args.port <= 65535 or not 0 <= args.seed <= 0xFFFFFFFF:
         parser.error(
             "port must be 0..65535 and seed must be an unsigned 32-bit integer"

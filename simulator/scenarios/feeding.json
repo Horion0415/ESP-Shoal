@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "checks": ["habitat Canvas is visible"],
+  "steps": [
+    {"action": "expect_visible", "name": "habitat", "visible": true, "check": "habitat Canvas is visible"},
+    {"action": "wait", "frames": 4},
+    {"action": "screenshot", "file": "before.png"},
+    {"action": "tap", "x": 307, "y": 265},
+    {"action": "wait", "frames": 18},
+    {"action": "screenshot", "file": "feeding.png"},
+    {"action": "tap", "x": 50, "y": 25},
+    {"action": "wait", "frames": 8},
+    {"action": "screenshot", "file": "river.png"}
+  ]
+}

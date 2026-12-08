@@ -35,8 +35,10 @@
           tabindex="0"
           aria-label="水草缸。点击水中与鱼群互动，按回车在中央互动。左上三键切换造景、鱼群和玩法。"
         ></canvas>
+        <canvas id="detail" width="270" height="180" hidden aria-label="观察镜，显示所指水域的三倍细节"></canvas>
         <div class="glass">
           <span class="resolution" title="画布分辨率与浏览器收到的 GSP 帧率">1024 × 600<span id="frame-rate"></span></span
+          ><button id="lens" aria-pressed="false" aria-controls="detail" title="放大指向的水域">3× 观察镜</button
           ><button id="focus" title="切换全屏" aria-label="切换全屏">
             <span class="fullscreen-icon" aria-hidden="true"></span>
           </button>

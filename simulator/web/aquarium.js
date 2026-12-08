@@ -80,6 +80,7 @@ function readFrame(data) {
       }
     context.putImageData(image, 0, 0, l, t, r - l, b - t);
   }
+  if (!detail.hidden) drawDetail();
   if (!firstFrame) {
     firstFrame = true;
     started = rateStart = performance.now();
@@ -141,9 +142,29 @@ function coordinates(e) {
     ),
   ];
 }
+const detail = byId("detail");
+const detailContext = detail.getContext("2d", { alpha: false });
+let detailAt = [520, 180];
+
+function drawDetail() {
+  const [x, y] = detailAt;
+  const left = Math.max(0, Math.min(canvas.width - 90, x - 45));
+  const top = Math.max(0, Math.min(canvas.height - 60, y - 30));
+  detailContext.drawImage(canvas, left, top, 90, 60, 0, 0, detail.width, detail.height);
+  detail.dataset.side = x > 660 && y < 240 ? "left" : "right";
+}
+byId("lens").onclick = () => {
+  detail.hidden = !detail.hidden;
+  byId("lens").setAttribute("aria-pressed", String(!detail.hidden));
+  if (!detail.hidden) drawDetail();
+};
+canvas.onpointermove = (e) => {
+  if (!detail.hidden) detailAt = coordinates(e);
+};
 canvas.onpointerdown = (e) => {
   canvas.setPointerCapture(e.pointerId);
-  pointer(...coordinates(e), true);
+  detailAt = coordinates(e);
+  pointer(...detailAt, true);
 };
 canvas.onpointerup = canvas.onpointercancel = (e) =>
   pointer(...coordinates(e), false);
@@ -152,7 +173,7 @@ function tap(x, y) {
   setTimeout(() => pointer(x, y, false), 90);
 }
 function feed() {
-  tap(520, 180);
+  tap(...(detail.hidden ? [520, 180] : detailAt));
 }
 document.querySelectorAll("[data-control]").forEach((el) => {
   el.disabled = true;
