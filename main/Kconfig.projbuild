@@ -1,0 +1,42 @@
+menu "ESP-Shoal"
+    choice SHOAL_REFRESH_RATE
+        prompt "Target animation frame rate"
+        default SHOAL_REFRESH_60
+        help
+            Choose how often GSP requests a new picture. The physics always
+            advances in 1/60-second steps. Actual throughput depends on the
+            board, display and selected habitat.
+        config SHOAL_REFRESH_30
+            bool "30 frames per second"
+        config SHOAL_REFRESH_60
+            bool "60 frames per second"
+    endchoice
+    config SHOAL_TARGET_FPS
+        int
+        default 60 if SHOAL_REFRESH_60
+        default 30
+    choice SHOAL_PRESENT_MODE
+        prompt "GSP panel presentation"
+        default SHOAL_PRESENT_DIRECT if IDF_TARGET_ESP32S31
+        default SHOAL_PRESENT_PARTIAL
+        help
+            Partition mode uses internal draw buffers and transfers strips to
+            three panel framebuffers. Direct mode repaints changed regions in
+            two panel framebuffers. Full mode repaints the complete frame.
+        config SHOAL_PRESENT_PARTIAL
+            bool "Triple-buffered partition rendering"
+            depends on IDF_TARGET_ESP32P4
+        config SHOAL_PRESENT_DIRECT
+            bool "Double-buffered dirty-area rendering"
+        config SHOAL_PRESENT_FULL
+            bool "Double-buffered full-screen rendering"
+    endchoice
+    config SHOAL_RGB_PCLK_MHZ
+        int "HX8282 pixel clock (MHz)"
+        depends on IDF_TARGET_ESP32S31
+        range 25 51
+        default 40
+        help
+            Lower the scan clock when the RGB panel drifts under PSRAM load.
+            The panel scans 1344 x 635 clock periods per frame.
+endmenu

@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "shoal_display.h"
 #include "shoal_touch.h"
 
 #include "driver/i2c_master.h"
 #include "esp_lcd_io_i2c.h"
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
-#include "esp_timer.h"
 #include "sdkconfig.h"
 
-static esp_lcd_touch_handle_t touch;
-static int64_t retry_after_us;
-
-esp_err_t shoal_touch_init(void)
+esp_err_t shoal_touch_init(esp_lcd_touch_handle_t *out)
 {
 #if CONFIG_IDF_TARGET_ESP32P4
     const int sda = 7, scl = 8;
@@ -51,7 +46,7 @@ esp_err_t shoal_touch_init(void)
             .flags = {.mirror_x = true, .mirror_y = true},
 #endif
         };
-        err = esp_lcd_touch_new_i2c_gt911(io, &controller, &touch);
+        err = esp_lcd_touch_new_i2c_gt911(io, &controller, out);
     }
     if (err != ESP_OK) {
         if (io) {
@@ -63,24 +58,4 @@ esp_err_t shoal_touch_init(void)
 
     ESP_LOGI("shoal_touch", "GT911 ready at 0x%02x (SDA=%d SCL=%d)", (int)io_config.dev_addr, sda, scl);
     return ESP_OK;
-}
-
-bool shoal_display_touch(int *x, int *y)
-{
-    if (!touch || !x || !y || esp_timer_get_time() < retry_after_us) {
-        return false;
-    }
-    if (esp_lcd_touch_read_data(touch) != ESP_OK) {
-        retry_after_us = esp_timer_get_time() + 1000000;
-        return false;
-    }
-    esp_lcd_touch_point_data_t point;
-    uint8_t count = 0;
-    if (esp_lcd_touch_get_data(touch, &point, &count, 1) != ESP_OK || !count ||
-        point.x >= 1024 || point.y >= 600) {
-        return false;
-    }
-    *x = point.x;
-    *y = point.y;
-    return true;
 }

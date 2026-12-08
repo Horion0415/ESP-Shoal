@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal.h"
+#include "shoal_damage.h"
 #include "shoal_display.h"
 #define GSP_BUNDLE_ENABLE_RAW_IDS
 #include "bundle_gsp.h"
@@ -38,6 +39,12 @@ typedef struct {
     int scene, stock, mode;
 } SceneStats;
 static SceneStats published;
+static uint32_t draw_us, tick_us, draw_calls, drawn_pixels;
+static int target_fps = CONFIG_SHOAL_TARGET_FPS;
+static void *animation_timer;
+#if !CONFIG_SHOAL_PRESENT_FULL
+static ShoalDamage damage;
+#endif
 
 static esp_err_t init_console_input(void)
 {
@@ -69,6 +76,21 @@ static bool coordinate(const char **text, int limit, int *out)
 
 static void process_line(const char *line)
 {
+#if CONFIG_IDF_TARGET_ESP32S31
+    if (!strncmp(line, "pclk ", 5)) {
+        const char *value = line + 5;
+        int mhz;
+        if (coordinate(&value, 52, &mhz) && *value == 0 && shoal_display_set_pclk(mhz) == ESP_OK) {
+            ESP_LOGI(TAG, "requested_pclk_mhz=%d", mhz);
+        }
+        return;
+    }
+#endif
+    if (!strcmp(line, "rate 30") || !strcmp(line, "rate 60")) {
+        target_fps = line[5] == '6' ? 60 : 30;
+        ESP_LOGI(TAG, "target_fps=%d", target_fps);
+        return;
+    }
     if (!strcmp(line, "scene") || !strcmp(line, "stock") || !strcmp(line, "mode")) {
         if (!strcmp(line, "scene")) {
             shoal_cycle_scene(&world);
@@ -103,7 +125,7 @@ static void process_line(const char *line)
             }
         }
     }
-    ESP_LOGW(TAG, "commands: scene | stock | mode | feed x y | startle x y");
+    ESP_LOGW(TAG, "commands: scene | stock | mode | feed x y | startle x y | rate 30/60");
 }
 
 static void poll_console(void)
@@ -133,7 +155,7 @@ static void poll_console(void)
     }
 }
 
-enum { REPORT_US = 10000000, MAX_INTERVALS = 320 };
+enum { REPORT_US = 10000000, MAX_INTERVALS = 650 };
 static uint32_t intervals[MAX_INTERVALS];
 
 static int compare_u32(const void *left, const void *right)
@@ -142,11 +164,17 @@ static int compare_u32(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
-static void measure_present(int64_t now, unsigned advanced, SceneStats state)
+static void measure_present(esp_gsp_handle_t ui, int64_t now, unsigned advanced, SceneStats state)
 {
     static int64_t start, last;
     static unsigned count, frames;
+#if CONFIG_IDF_TARGET_ESP32S31
+    static unsigned previous_vsyncs;
+#endif
     if (!last) {
+#if CONFIG_IDF_TARGET_ESP32S31
+        previous_vsyncs = shoal_display_vsync_count();
+#endif
         start = last = now;
         return;
     }
@@ -159,6 +187,12 @@ static void measure_present(int64_t now, unsigned advanced, SceneStats state)
     if (elapsed < REPORT_US && count < MAX_INTERVALS) {
         return;
     }
+#if CONFIG_IDF_TARGET_ESP32S31
+    unsigned vsyncs = shoal_display_vsync_count();
+    double scan_hz = (vsyncs - previous_vsyncs) * 1000000.0 / elapsed;
+    ESP_LOGI(TAG, "scan_vsync_hz=%.2f inferred_pclk_mhz=%.2f", scan_hz, scan_hz * 1344 * 635 / 1000000.0);
+    previous_vsyncs = vsyncs;
+#endif
     qsort(intervals, count, sizeof(*intervals), compare_u32);
     unsigned rank95 = (count * 95 + 99) / 100;
     double p95 = count ? intervals[rank95 - 1] / 1000.0 : 0;
@@ -167,6 +201,27 @@ static void measure_present(int64_t now, unsigned advanced, SceneStats state)
              state.meals, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              state.scene, state.stock, state.mode, count);
+    static uint64_t previous_busy, previous_raster, previous_submit;
+    static uint32_t previous_draw, previous_tick, previous_calls, previous_pixels;
+    uint64_t busy, raster, submit;
+    uint32_t current;
+    esp_gsp_render_stats(ui, &current, &busy);
+    esp_gsp_render_phases(ui, &raster, &submit);
+    portENTER_CRITICAL(&stats_lock);
+    uint32_t draws = draw_us, ticks = tick_us, calls = draw_calls, pixels = drawn_pixels;
+    portEXIT_CRITICAL(&stats_lock);
+    ESP_LOGI(TAG, "profile draw_ms=%.2f tick_ms=%.2f gsp_busy_ms=%.2f raster_ms=%.2f submit_ms=%.2f canvas_calls=%.1f canvas_pct=%.1f",
+             (draws - previous_draw) / (1000.0 * frames), (ticks - previous_tick) / (1000.0 * frames),
+             (busy - previous_busy) / (1000.0 * frames), (raster - previous_raster) / (1000.0 * frames),
+             (submit - previous_submit) / (1000.0 * frames), (calls - previous_calls) / (double)frames,
+             (pixels - previous_pixels) * 100.0 / (frames * (double)SHOAL_WIDTH * SHOAL_HEIGHT));
+    previous_busy = busy;
+    previous_raster = raster;
+    previous_submit = submit;
+    previous_draw = draws;
+    previous_tick = ticks;
+    previous_calls = calls;
+    previous_pixels = pixels;
     frames = 0;
     start = now;
     count = 0;
@@ -175,8 +230,15 @@ static void measure_present(int64_t now, unsigned advanced, SceneStats state)
 static void draw(const esp_gsp_canvas_surface_t *surface, void *ctx)
 {
     if (surface->pixel_format == ESP_GSP_CANVAS_PIXEL_RGB565) {
+        int64_t start = esp_timer_get_time();
         shoal_render(&world, &assets, surface->pixels, (int)(surface->stride_bytes / 2),
                      surface->x, surface->y, surface->width, surface->height);
+        uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
+        portENTER_CRITICAL(&stats_lock);
+        draw_us += elapsed;
+        draw_calls++;
+        drawn_pixels += (uint32_t)surface->width * surface->height;
+        portEXIT_CRITICAL(&stats_lock);
     }
 }
 
@@ -184,15 +246,8 @@ static int64_t last_step;
 static void tick(esp_gsp_handle_t ui, void *ctx)
 {
     static int64_t fraction;
-    static bool pressed;
-    int x, y;
-    bool touching = shoal_display_touch(&x, &y);
-    if (touching && !pressed) {
-        shoal_tap(&world, x, y);
-        ESP_LOGI(TAG, "tap source=touch x=%d y=%d scene=%d stock=%d mode=%d",
-                 x, y, world.scene, world.stock, world.mode);
-    }
-    pressed = touching;
+    int old_rate = target_fps;
+    int64_t start = esp_timer_get_time();
     if (console) {
         poll_console();
     }
@@ -204,17 +259,47 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         shoal_step(&world, 1.0f / 60.0f);
         fraction -= 1000000;
     }
+    if (old_rate != target_fps) {
+        ESP_ERROR_CHECK(esp_gsp_timer_delete(ui, animation_timer));
+        animation_timer = esp_gsp_timer_create(ui, 1000 / target_fps, tick, NULL);
+        ESP_ERROR_CHECK(animation_timer ? ESP_OK : ESP_ERR_NO_MEM);
+    }
+    uint32_t duration = (uint32_t)(esp_timer_get_time() - start);
     portENTER_CRITICAL(&stats_lock);
+    tick_us += duration;
     published = (SceneStats){world.meals, world.scene, world.stock, world.mode};
     portEXIT_CRITICAL(&stats_lock);
+#if CONFIG_SHOAL_PRESENT_FULL
     ESP_ERROR_CHECK(esp_gsp_canvas_invalidate(ui, GSP_AQUARIUM_BIND_HABITAT));
+#else
+    ShoalRect changed[SHOAL_DAMAGE_MAX];
+    unsigned count = shoal_damage_update(&damage, &world, &assets, changed);
+    for (unsigned i = 0; i < count; i++) {
+        const ShoalRect *r = &changed[i];
+        gsp_rect_t dirty = {.x1 = r->x, .y1 = r->y, .x2 = r->x + r->w, .y2 = r->y + r->h};
+        ESP_ERROR_CHECK(esp_gsp_canvas_invalidate_dirty(ui, GSP_AQUARIUM_BIND_HABITAT, dirty));
+    }
+#endif
+}
+
+static void on_pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool pressed, void *ctx)
+{
+    static bool was_pressed;
+    if (pressed && !was_pressed && x >= 0 && x < SHOAL_WIDTH && y >= 0 && y < SHOAL_HEIGHT) {
+        shoal_tap(&world, x, y);
+        ESP_LOGI(TAG, "tap source=touch x=%d y=%d scene=%d stock=%d mode=%d",
+                 (int)x, (int)y, world.scene, world.stock, world.mode);
+    }
+    was_pressed = pressed;
 }
 
 static void prepare(esp_gsp_handle_t ui, void *ctx)
 {
+    ESP_ERROR_CHECK(esp_gsp_set_pointer_observer(ui, on_pointer, NULL));
     ESP_ERROR_CHECK(esp_gsp_canvas_set_draw_cb(ui, GSP_AQUARIUM_BIND_HABITAT, draw, NULL));
     last_step = esp_timer_get_time();
-    ESP_ERROR_CHECK(esp_gsp_timer_create(ui, 33, tick, NULL) ? ESP_OK : ESP_ERR_NO_MEM);
+    animation_timer = esp_gsp_timer_create(ui, 1000 / target_fps, tick, NULL);
+    ESP_ERROR_CHECK(animation_timer ? ESP_OK : ESP_ERR_NO_MEM);
 }
 
 void app_main(void)
@@ -223,28 +308,48 @@ void app_main(void)
     esp_app_get_elf_sha256(elf, sizeof(elf));
     ESP_LOGI(TAG, "SHOAL_BOOT target=%s ELF=%s", CONFIG_IDF_TARGET, elf);
     esp_gsp_esp_lcd_config_t lcd = ESP_GSP_ESP_LCD_CONFIG_INIT();
-    ESP_ERROR_CHECK(shoal_display_init(&lcd.display));
+    ESP_ERROR_CHECK(shoal_display_init(&lcd));
     console = init_console_input() == ESP_OK;
     if (!console) {
         ESP_LOGW(TAG, "serial input unavailable");
     }
 
-    const size_t bytes = SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(uint16_t);
+    const size_t atlas_bytes = (uintptr_t)_binary_shoal_fish_end - (uintptr_t)_binary_shoal_fish_start;
+    ESP_ERROR_CHECK(shoal_atlas_valid(_binary_shoal_fish_start, atlas_bytes) ? ESP_OK : ESP_ERR_INVALID_SIZE);
+#if CONFIG_SPIRAM_RODATA
+    // XIP has already loaded these read-only sections into PSRAM.
+    assets = (ShoalAssets){
+        .scenes = {{_binary_shoal_habitat_start, _binary_shoal_mask_start},
+                   {_binary_shoal_riverbank_start, _binary_shoal_riverbank_mask_start},
+                   {_binary_shoal_blackwater_start, _binary_shoal_blackwater_mask_start}},
+        .atlas = _binary_shoal_fish_start,
+    };
+    ESP_LOGI(TAG, "assets=PSRAM XIP background=%p atlas=%p", assets.scenes[0].pixels, assets.atlas);
+#else
+    const size_t pixels = SHOAL_WIDTH * SHOAL_HEIGHT;
+    const size_t bytes = pixels * sizeof(uint16_t);
     const uint16_t *backgrounds[] = {_binary_shoal_habitat_start, _binary_shoal_riverbank_start,
                                      _binary_shoal_blackwater_start};
     uint16_t *cache = heap_caps_malloc(3 * bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(cache ? ESP_OK : ESP_ERR_NO_MEM);
     for (int i = 0; i < 3; i++) {
-        memcpy(cache + (size_t)i * SHOAL_WIDTH * SHOAL_HEIGHT, backgrounds[i], bytes);
+        memcpy(cache + (size_t)i * pixels, backgrounds[i], bytes);
     }
-    ESP_ERROR_CHECK(shoal_atlas_valid(_binary_shoal_fish_start,
-                        (size_t)((uintptr_t)_binary_shoal_fish_end - (uintptr_t)_binary_shoal_fish_start))
-                        ? ESP_OK : ESP_ERR_INVALID_SIZE);
+    const size_t mask_bytes = pixels / 8;
+    uint8_t *hot = heap_caps_malloc(atlas_bytes + 3 * mask_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_ERROR_CHECK(hot ? ESP_OK : ESP_ERR_NO_MEM);
+    uint8_t *masks = hot + atlas_bytes;
+    memcpy(hot, _binary_shoal_fish_start, atlas_bytes);
+    memcpy(masks, _binary_shoal_mask_start, mask_bytes);
+    memcpy(masks + mask_bytes, _binary_shoal_riverbank_mask_start, mask_bytes);
+    memcpy(masks + 2 * mask_bytes, _binary_shoal_blackwater_mask_start, mask_bytes);
     assets = (ShoalAssets){
-        .background = cache, .mask = _binary_shoal_mask_start, .atlas = _binary_shoal_fish_start,
-        .other_background = {cache + SHOAL_WIDTH * SHOAL_HEIGHT, cache + 2 * SHOAL_WIDTH * SHOAL_HEIGHT},
-        .other_mask = {_binary_shoal_riverbank_mask_start, _binary_shoal_blackwater_mask_start},
+        .scenes = {{cache, masks},
+                   {cache + pixels, masks + mask_bytes},
+                   {cache + 2 * pixels, masks + 2 * mask_bytes}},
+        .atlas = hot,
     };
+#endif
     const uint32_t seed = 0x53484f41;
     shoal_init(&world, seed, &shoal_default_config);
     esp_gsp_handle_t ui;
@@ -262,7 +367,7 @@ void app_main(void)
             portENTER_CRITICAL(&stats_lock);
             SceneStats state = published;
             portEXIT_CRITICAL(&stats_lock);
-            measure_present(now, current - previous, state);
+            measure_present(ui, now, current - previous, state);
             previous = current;
         }
     }

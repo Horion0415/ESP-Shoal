@@ -20,6 +20,11 @@
 #endif
 
 enum { WIDTH = 1024, HEIGHT = 600 };
+#if CONFIG_SHOAL_PRESENT_PARTIAL
+enum { PANEL_FBS = 3 };
+#else
+enum { PANEL_FBS = 2 };
+#endif
 static const char *TAG = "shoal_display";
 static esp_lcd_panel_handle_t panel;
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -37,7 +42,7 @@ static esp_err_t create_panel(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi, &io), TAG, "DBI commands");
     const esp_lcd_dpi_panel_config_t dpi = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT, .dpi_clock_freq_mhz = 52,
-        .in_color_format = LCD_COLOR_FMT_RGB565, .num_fbs = 2,
+        .in_color_format = LCD_COLOR_FMT_RGB565, .num_fbs = PANEL_FBS,
         .video_timing = {
             .h_size = WIDTH, .v_size = HEIGHT,
             .hsync_pulse_width = 10, .hsync_back_porch = 160, .hsync_front_porch = 160,
@@ -54,6 +59,27 @@ static esp_err_t create_panel(void)
     return esp_lcd_panel_init(panel);
 }
 #else
+static uint32_t vsync_count;
+enum { VSYNC_PIN = 18 };
+
+static void vsync_edge(void *ctx)
+{
+    __atomic_fetch_add(&vsync_count, 1, __ATOMIC_RELAXED);
+}
+
+unsigned shoal_display_vsync_count(void)
+{
+    return __atomic_load_n(&vsync_count, __ATOMIC_RELAXED);
+}
+
+esp_err_t shoal_display_set_pclk(unsigned mhz)
+{
+    if (mhz < 25 || mhz > 51) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return esp_lcd_rgb_panel_set_pclk(panel, mhz * 1000000);
+}
+
 static esp_err_t prepare_rgb_pins(void)
 {
     // HX8282 RGB565 uses the high 5/6/5 lines. Ground the eight unused low bits.
@@ -80,22 +106,30 @@ static esp_err_t create_panel(void)
     const esp_lcd_rgb_panel_config_t rgb = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
         .timings = {
-            .pclk_hz = 51000000, .h_res = WIDTH, .v_res = HEIGHT,
+            .pclk_hz = CONFIG_SHOAL_RGB_PCLK_MHZ * 1000000, .h_res = WIDTH, .v_res = HEIGHT,
             .hsync_pulse_width = 20, .hsync_back_porch = 140, .hsync_front_porch = 160,
             .vsync_pulse_width = 3, .vsync_back_porch = 20, .vsync_front_porch = 12,
         },
         .data_width = 16, .in_color_format = LCD_COLOR_FMT_RGB565, .out_color_format = LCD_COLOR_FMT_RGB565,
-        .num_fbs = 2, .dma_burst_size = 128, .flags.fb_in_psram = true,
-        .hsync_gpio_num = 17, .vsync_gpio_num = 18, .de_gpio_num = 61, .pclk_gpio_num = 4, .disp_gpio_num = -1,
+        .num_fbs = PANEL_FBS, .bounce_buffer_size_px = 0, .dma_burst_size = 128, .flags.fb_in_psram = true,
+        .hsync_gpio_num = 17, .vsync_gpio_num = VSYNC_PIN, .de_gpio_num = 61, .pclk_gpio_num = 4, .disp_gpio_num = -1,
         .data_gpio_nums = {14, 0, 15, 1, 16, 60, 10, 43, 11, 42, 12, 48, 7, 47, 8, 46},
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_rgb_panel(&rgb, &panel), TAG, "RGB panel");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), TAG, "HX8282");
+    // Sample the routed VSYNC pin without replacing the presenter's panel callbacks.
+    ESP_RETURN_ON_ERROR(gpio_input_enable(VSYNC_PIN), TAG, "VSYNC sense");
+    esp_err_t isr = gpio_install_isr_service(0);
+    if (isr != ESP_ERR_INVALID_STATE) {
+        ESP_RETURN_ON_ERROR(isr, TAG, "GPIO interrupt service");
+    }
+    ESP_RETURN_ON_ERROR(gpio_set_intr_type(VSYNC_PIN, GPIO_INTR_POSEDGE), TAG, "VSYNC edge");
+    ESP_RETURN_ON_ERROR(gpio_isr_handler_add(VSYNC_PIN, vsync_edge, NULL), TAG, "VSYNC counter");
     return gpio_set_level(19, 1);
 }
 #endif
 
-esp_err_t shoal_display_init(esp_display_present_target_config_t *out)
+esp_err_t shoal_display_init(esp_gsp_esp_lcd_config_t *out)
 {
     ESP_RETURN_ON_FALSE(out && !panel, ESP_ERR_INVALID_STATE, TAG, "invalid display initialization");
     esp_err_t err = create_panel();
@@ -120,7 +154,7 @@ esp_err_t shoal_display_init(esp_display_present_target_config_t *out)
 #endif
         return err;
     }
-    *out = (esp_display_present_target_config_t){
+    out->display = (esp_display_present_target_config_t){
         .hw = {
             .panel = panel,
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -130,12 +164,19 @@ esp_err_t shoal_display_init(esp_display_present_target_config_t *out)
 #endif
             .input_pixel_format = ESP_DISPLAY_PRESENT_PIXEL_FORMAT_RGB565,
         },
+#if CONFIG_SHOAL_PRESENT_PARTIAL
+        .fb.mode = ESP_DISPLAY_PRESENT_MODE_TRIPLE_PARTIAL,
+        .drawbuf = {.lines = 48, .buffers = 2},
+#elif CONFIG_SHOAL_PRESENT_DIRECT
+        .fb.mode = ESP_DISPLAY_PRESENT_MODE_DOUBLE_DIRECT,
+#else
         .fb.mode = ESP_DISPLAY_PRESENT_MODE_DOUBLE_FULL,
+#endif
     };
-    const esp_err_t touch = shoal_touch_init();
+    out->touch_input_mode = ESP_GSP_TOUCH_INPUT_POLLING;
+    const esp_err_t touch = shoal_touch_init(&out->touch);
     if (touch != ESP_OK) {
         ESP_LOGW(TAG, "GT911 unavailable (%s)", esp_err_to_name(touch));
     }
     return ESP_OK;
 }
-
