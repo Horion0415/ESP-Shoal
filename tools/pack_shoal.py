@@ -56,21 +56,28 @@ SPECIES_CATALOG = [
     ("blue-tang",     "BTANG",   "blue-tang.png",     144, 88,  9.2, SP_MARINE | SP_SCHOOLING | SP_CENTERPIECE,  1, 0x0F, 1.08, 1.18, 0.92, None),
     ("yellow-tang",   "YTANG",   "yellow-tang.png",   144, 92,  8.6, SP_MARINE | SP_SCHOOLING | SP_CENTERPIECE,  2, 0x0F, 1.02, 1.14, 0.90, None),
     ("anthias",       "ANTHIAS", "anthias.png",       128, 72,  8.4, SP_MARINE | SP_SCHOOLING,                1, 0x0B, 1.14, 0.88, 1.08, None),
+    # v3 Showcase & Reef biodiversity expansion (18 species total!)
+    ("electric-ram",  "RAM",     "electric-ram.png",  136, 86,  9.2, SP_CENTERPIECE | SP_CAN_BREED,           3, 0x0F, 0.78, 0.98, 0.96, None),
+    ("koi",           "KOI",     "koi.png",           152, 78, 11.4, SP_CENTERPIECE | SP_SURFACE_BREATHER,    1, 0x0F, 0.72, 1.24, 1.10, None),
+    ("moorish-idol",  "IDOL",    "moorish-idol.png",  148, 112, 6.4, SP_MARINE | SP_CENTERPIECE,              1, 0x0F, 0.68, 1.22, 0.78, None),
+    ("mandarin",      "MANDARIN","mandarin.png",      128, 76,  9.6, SP_MARINE | SP_BOTTOM,                   4, 0x0D, 0.56, 0.92, 1.05, None),
 ]
 
 STOCKS_CATALOG = [
-    ("MIXED",    [0, 3, 2, 0, 5, 4, 3, 2], 8, 1, 0),
-    ("EXOTIC",   [6, 7, 0, 0, 3, 2, 8, 5], 8, 9, 0),
-    ("DISCUS",   [6, 6, 0, 0, 0, 5],       6, 9, 0),
-    ("BETTA",    [8, 3, 3, 2, 0, 5],       6, 9, 0),
-    ("NEON",     [0],                      1, 5, 0),
-    ("CHERRY",   [2],                      1, 1, 0),
-    ("RASBORA",  [3],                      1, 5, 0),
-    ("HONEY",    [4, 3, 3],                3, 1, 0),
-    ("BRONZE",   [1, 3],                   2, 1, 0),
-    ("PANDA",    [5, 0],                   2, 5, 0),
-    ("REEF",     [10, 10, 11, 12, 13, 13, 13, 12], 8, 10, 1),
-    ("TANGS",    [11, 12, 13, 13, 10],     5, 10, 1),
+    ("MIXED",    [0, 3, 2, 0, 5, 4, 3, 2],      8, 1, 0),
+    ("EXOTIC",   [6, 7, 14, 0, 0, 8, 3, 5],     8, 9, 0),
+    ("KOI",      [15, 15, 14, 0, 0, 2],         6, 9, 0),
+    ("DISCUS",   [6, 6, 14, 0, 0, 5],           6, 9, 0),
+    ("BETTA",    [8, 14, 3, 2, 0, 5],           6, 9, 0),
+    ("NEON",     [0],                           1, 5, 0),
+    ("CHERRY",   [2],                           1, 1, 0),
+    ("RASBORA",  [3],                           1, 5, 0),
+    ("HONEY",    [4, 3, 3],                     3, 1, 0),
+    ("BRONZE",   [1, 3],                        2, 1, 0),
+    ("PANDA",    [5, 0],                        2, 5, 0),
+    ("REEF",     [10, 10, 16, 11, 12, 13, 13, 12], 8, 17, 1),
+    ("CORAL+",   [16, 11, 12, 10, 10, 13, 13],  7, 17, 1),
+    ("TANGS",    [11, 12, 16, 13, 10],          5, 17, 1),
 ]
 
 HABITATS_CATALOG = [
@@ -108,7 +115,7 @@ HABITATS_CATALOG = [
         "caustic_top": 260, "caustic_bot": 598, "current_vx": 12, "is_marine": 1,
         "diffuser": (920, 515),
         "substrate_y": [492, 504, 515, 522, 528, 520, 512, 500, 488],
-        "default_stock": 10, "fauna_flags": 0xF0,
+        "default_stock": 11, "fauna_flags": 0xF0,
     },
 ]
 
@@ -245,13 +252,29 @@ def render_species_shl5(spec):
                 y_offset = th - height
                 for row, rgba in enumerate(tex):
                     y_rel = (row - height) / 2.0
-                    # Gentle vertical girth ellipse so tall fish (Discus/Angelfish) keep crisp sleek fins
+                    ny = float(np.clip(y_rel / max(height * 0.48, 8.0), -0.82, 0.82))
+                    # Gentle vertical girth ellipse so tall fish (Discus/Angelfish/Idol) keep crisp sleek fins
                     half_h_norm = max(girth * 1.75, height * 0.34)
                     thick = curve * np.sqrt(max(0.0, 1.0 - ((y_rel - 1.5) / half_h_norm) ** 2))
                     zbuf = np.full(tw * 2, -np.inf)
                     dst = canvas[y_offset + row]
                     for side in (-1, 1):
                         z = wave + side * thick
+                        dz_dx = np.gradient(z, x)
+                        # Analytical 3D surface normal on curved body + flexing tail
+                        inv_n = 1.0 / np.sqrt(dz_dx * dz_dx + ny * ny + 1.0)
+                        nx = -dz_dx * side * inv_n
+                        n_y = ny * inv_n
+                        nz = side * inv_n
+                        # Rotate normal by yaw into camera/underwater light space
+                        wnx = nx * np.cos(yaw) - nz * np.sin(yaw)
+                        wnz = nx * np.sin(yaw) + nz * np.cos(yaw)
+                        # Overhead-front sunlight Lambertian + subtle iridescent wet-scale glint!
+                        ndotl = np.clip(wnx * 0.16 - n_y * 0.78 + wnz * 0.60, 0.0, 1.0)
+                        shade = 0.79 + 0.30 * ndotl
+                        ndoth = np.clip(wnx * 0.08 - n_y * 0.44 + wnz * 0.89, 0.0, 1.0)
+                        spec = 20.0 * (ndoth ** 10)
+
                         px = x * np.cos(yaw) - z * np.sin(yaw)
                         depth = x * np.sin(yaw) + z * np.cos(yaw)
                         extrema = np.nonzero(np.diff(np.sign(np.diff(px))))[0] + 1
@@ -265,11 +288,17 @@ def render_species_shl5(spec):
                                 continue
                             idxs = np.interp(gx[begin:end], px[part], part)
                             near = np.rint(idxs).astype(int)
-                            values = rgba[near]
+                            values = rgba[near].astype(np.float32)
                             zz = depth[near]
                             valid = (values[:, 3] > 10) & (zz >= zbuf[begin:end])
-                            dst[begin:end][valid] = values[valid]
-                            zbuf[begin:end][valid] = zz[valid]
+                            if np.any(valid):
+                                idx_v = near[valid]
+                                body_w = np.clip((values[valid, 3] - 120.0) / 135.0, 0.0, 1.0)[:, None]
+                                sh = 1.0 + (shade[idx_v, None] - 1.0) * body_w
+                                sp_add = spec[idx_v, None] * body_w
+                                values[valid, :3] = np.clip(values[valid, :3] * sh + sp_add, 0, 255)
+                                dst[begin:end][valid] = values[valid].astype(np.uint8)
+                                zbuf[begin:end][valid] = zz[valid]
                 im = Image.fromarray(canvas, "RGBA").resize((tw, th), Image.Resampling.LANCZOS)
                 raw_frame = encode_pose(im, palette)
             frames.append(raw_frame[:4] + motion_row(raw_frame) + raw_frame[4:])

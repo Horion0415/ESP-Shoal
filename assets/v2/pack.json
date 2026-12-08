@@ -138,6 +138,38 @@
       "marine": true,
       "bottom": false,
       "bytes": 619012
+    },
+    {
+      "id": "electric-ram",
+      "name": "RAM",
+      "file": "species/electric-ram.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 788038
+    },
+    {
+      "id": "koi",
+      "name": "KOI",
+      "file": "species/koi.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 684866
+    },
+    {
+      "id": "moorish-idol",
+      "name": "IDOL",
+      "file": "species/moorish-idol.sh5",
+      "marine": true,
+      "bottom": false,
+      "bytes": 1150088
+    },
+    {
+      "id": "mandarin",
+      "name": "MANDARIN",
+      "file": "species/mandarin.sh5",
+      "marine": true,
+      "bottom": true,
+      "bytes": 642284
     }
   ],
   "stocks": [
@@ -161,12 +193,25 @@
       "members": [
         6,
         7,
+        14,
         0,
         0,
-        3,
-        2,
         8,
+        3,
         5
+      ],
+      "bottom": 9,
+      "marine": false
+    },
+    {
+      "name": "KOI",
+      "members": [
+        15,
+        15,
+        14,
+        0,
+        0,
+        2
       ],
       "bottom": 9,
       "marine": false
@@ -176,7 +221,7 @@
       "members": [
         6,
         6,
-        0,
+        14,
         0,
         0,
         5
@@ -188,7 +233,7 @@
       "name": "BETTA",
       "members": [
         8,
-        3,
+        14,
         3,
         2,
         0,
@@ -254,14 +299,28 @@
       "members": [
         10,
         10,
+        16,
         11,
         12,
         13,
         13,
-        13,
         12
       ],
-      "bottom": 10,
+      "bottom": 17,
+      "marine": true
+    },
+    {
+      "name": "CORAL+",
+      "members": [
+        16,
+        11,
+        12,
+        10,
+        10,
+        13,
+        13
+      ],
+      "bottom": 17,
       "marine": true
     },
     {
@@ -269,11 +328,11 @@
       "members": [
         11,
         12,
-        13,
+        16,
         13,
         10
       ],
-      "bottom": 10,
+      "bottom": 17,
       "marine": true
     }
   ]

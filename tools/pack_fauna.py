@@ -22,6 +22,8 @@ MODELS = [
     ("anemone", 92, 86, 6),
     ("jellyfish", 64, 108, 8),
     ("stingray", 156, 98, 8),
+    ("sea-turtle", 134, 84, 6),
+    ("crab", 54, 38, 6),
 ]
 
 
@@ -100,6 +102,22 @@ def deform(image, name, width, height, phase):
         tail = smooth((0.36 - u) / 0.34) * smooth((v - 0.48) / 0.35)
         du += tail * 0.036 * np.sin(phase + 3.0 * v)
         dv += tail * 0.042 * np.cos(phase + 2.6 * u)
+    elif name == "sea-turtle":
+        # Graceful underwater bird-like flapping of long front flippers + subtle head breath
+        top_flip = profile(u, v, 0.50, 0.28, 0.16, 0.22)
+        bot_flip = profile(u, v, 0.64, 0.78, 0.16, 0.20)
+        du += top_flip * (0.075 * recovery) + bot_flip * (-0.065 * recovery)
+        dv += top_flip * (0.115 * swing) + bot_flip * (-0.095 * swing)
+        head = profile(u, v, 0.84, 0.45, 0.12, 0.16)
+        dv += head * (0.018 * recovery)
+    elif name == "crab":
+        # Sideways walking leg cycle + animated raised red claws!
+        legs = smooth((0.46 - u) / 0.38) * smooth((v - 0.38) / 0.40)
+        du += legs * 0.048 * np.sin(phase + 10.0 * v)
+        dv += legs * 0.042 * np.cos(phase + 10.0 * u)
+        claws = smooth((u - 0.48) / 0.38) * smooth((v - 0.32) / 0.40)
+        dv += claws * (0.052 * swing)
+        du += claws * (0.025 * recovery)
     else:
         tip = (1 - v) ** 1.7
         du += tip * (0.059 * np.sin(phase + 2.8 * u) + 0.023 * np.cos(phase + 6 * u))
