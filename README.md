@@ -1,10 +1,10 @@
 # ESP-Shoal
 
-A planted freshwater aquarium for ESP32-S31 and ESP32-P4. Fish turn, school and forage in three dimensions. Cherry shrimp search the substrate, nerite snails graze, and individual leaves bend in the current. Light follows the contours of the sand and rocks. A fixed camera, depth masks and multi-angle fish sprites give the tank depth. The simulator and both boards run the same C simulation and RGB565 renderer on a **1024 × 600** ESP-GSP Canvas.
+A **1024 × 600** freshwater aquarium for ESP32-S31, ESP32-P4 and the ESP-GSP desktop simulator. Schooling fish move through planted cover and bottom feeders sift sand. A musk turtle paddles between depth layers, shrimp forage and filter-feed, and two kinds of snails graze. A passing bull shark can appear in the river-mouth vista. The fixed camera shows depth through perspective, eleven fish views, moving fins and foreground occlusion. Both boards and the simulator run the same C simulation and RGB565 Canvas renderer.
 
 ![ESP-Shoal desktop aquarium](docs/preview.jpg)
 
-[Watch the aquarium in motion](docs/aquarium.mp4).
+[Watch the 26-second simulator recording of courtship, young fish and a river visitor](docs/aquarium.mp4).
 
 ## Run the simulator
 
@@ -24,15 +24,21 @@ python3 simulator/run.py --school-size 10 --seed 42 --port 0 --fps 30
 
 ## Play
 
-Tap the three controls at the top left to cycle the habitat, stock and interaction. The desktop viewer also has controls below the tank.
+Tap the three controls at the top left to cycle the habitat, stock and interaction. In shallow water, watch a cory lower its mouth to the sand and send grains upward. A fish passing through rooted leaves pushes them aside. The desktop viewer also has controls below the tank.
 
 | Control | Choices |
 | --- | --- |
 | Habitat | Planted driftwood, white-sand riverbank, tannin-stained blackwater |
 | Stock | A mixed community or six species-focused groups: neon tetra, cherry barb, harlequin rasbora, honey gourami, bronze cory and panda cory |
 | **FEED** | Tap where you want four pellets to fall. Watch fish approach or let shrimp find them near the bed. |
-| **KNOCK** | Tap the glass near an animal. Nearby fish scatter and shrimp flick away. |
+| **KNOCK** | Tap the glass near an animal. Fish dart toward cover, shrimp flick away and a nearby turtle dives. |
 | **FORAGE** | Get eight pellets eaten in 45 seconds. Tap again after the round to restart. |
+
+### Watch a brood grow
+
+In **MIXED** or **NEON**, feed several red-and-blue neon tetras and leave the glass quiet. Once a mature male and female have both eaten, they approach the same plant. Follow the badge from **COURTING** through **EGGS**, **LARVAE** and **FRY**. Under the accelerated clock, eggs take 32 seconds to hatch, larvae start swimming after another 14 seconds, and up to two juveniles join the school 34 seconds later. A brief **SCHOOL** count confirms their arrival. Each habitat keeps its own young when you switch scenes. A restart starts a new aquarium.
+
+A tank can hold 16 swimming fish, with up to four recruited young per habitat. Revisit the **BRONZE** stock after raising a brood there to discover a pale albino bronze cory. Earlier visits have a one-in-sixteen chance of including this colour morph. To see the rare visitor, watch **RIVER**, or select **KNOCK** and tap the upper-right open water three times in quick succession. The bull shark crosses the far channel for about 16 seconds. These habitats are imagined exhibits. Bull sharks do enter real estuaries and rivers. [Florida Museum species account](https://www.floridamuseum.ufl.edu/discover-fish/species-profiles/bull-shark/)
 
 ## Build for a board
 
@@ -64,13 +70,13 @@ The S31 defaults to triple-buffered partition rendering and a 36 MHz RGB pixel c
 
 ### Measured frame rates
 
-Measurements use the stock 1024 × 600 aquarium and a 60 FPS target. Board ranges cover two cycles through all three habitats with feeding and startle input.
+Measurements use the stock 1024 × 600 aquarium and a 60 FPS target. Board readings use 10-second windows during feeding, brood development and a circuit through all three habitats.
 
 | Platform | Measured FPS | Measurement |
 | --- | ---: | --- |
-| GSP desktop simulator | 58.74 | 500 consecutive GSPF frames received on localhost in the mixed driftwood tank |
-| ESP32-P4 | 59.41–59.94 | Completed GSP frames in 10-second windows |
-| ESP32-S31 | 41.97–42.25 | Completed GSP frames with a 36 MHz RGB clock. The 95th-percentile frame interval was 24 ms in every 60 FPS window. |
+| GSP desktop simulator | 58.97 | 500 consecutive GSPF frames received on localhost in the mixed driftwood tank |
+| ESP32-P4 | 54.66–59.86 | Mixed driftwood ran at 59.53–59.71. Two nine-fish windows ran at 59.43–59.66. The river visit with the shark reached 54.66. |
+| ESP32-S31 | 42.08–42.26 | Two nine-fish windows ran at 42.18–42.19 with the 36 MHz RGB clock. The 95th-percentile frame interval was 24 ms in every window. |
 
 These figures measure software throughput. The S31 panel scans at approximately 42.2 Hz, measured at its VSYNC pin. Optical FPS was not measured.
 
@@ -80,17 +86,19 @@ These figures measure software throughput. The S31 panel scans at approximately 
 | --- | --- |
 | Species mix, speed and schooling traits | [Fish catalog](components/shoal_core/shoal_catalog.c) |
 | Swimming, feeding and game rules | [Simulation](components/shoal_core/shoal.c) |
-| Shrimp, snails and plants | [Benthic life](components/shoal_core/shoal_life.c) |
+| Bottom dwellers, plant contacts and depth layers | [Benthic life](components/shoal_core/shoal_life.c) |
+| Turtle, river visitor and other wildlife | [Fauna](components/shoal_core/shoal_fauna.c) and [sprite sources](assets/fauna/README.md) |
+| Nest sites, life stages and carrying capacity | [Habitat ecology](components/shoal_core/shoal_ecology.c) |
 | Leaf motion and underwater lighting | [Animation](components/shoal_core/shoal_water.c) and [editable leaf paths and light masks](tools/pack_water.py) |
 | Depth, occlusion or the tank controls | [RGB565 renderer](components/shoal_core/shoal_render.c) |
 | Artwork | [Asset guide](assets/README.md) |
 | New display or input hardware | [LCD adapter](main/shoal_display.c) and [touch driver](main/shoal_touch.c) |
 
-When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 380 KiB free on S31 and 393 KiB on P4.
+When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 166 KiB free on S31 and 178 KiB on P4.
 
 Both frontends compile [the same GSP scene](scenes/aquarium.json). The browser displays GSPF frames from the official simulator and sends pointer events to its C backend. The device binds the same renderer to a direct-draw Canvas. Its damage tracker submits the old and new bounds of moving objects, so the GSP presenter can keep the rest of the tank in its framebuffer. Fish advance in fixed 1/60-second steps. Water effects update in staggered patches, independently of the fish and the LCD scan rate.
 
-Run the host regression for feeding, occlusion, fixed substrate geometry and partial redraws.
+Run the host regression for feeding, breeding, habitat residency, the river encounter, occlusion and partial redraws.
 
 ```sh
 cmake -S tests -B /tmp/shoal-tests
