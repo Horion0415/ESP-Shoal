@@ -55,6 +55,8 @@ unsigned shoal_damage_update(ShoalDamage *history, const Shoal *world, const Sho
                          history->debug_overlay != world->debug_overlay ||
                          history->hud_hidden != world->hud_hidden ||
                          fabsf(history->day_phase - world->day_phase) > 0.004f ||
+                         fabsf(history->cam_x - world->cam_x) > 0.0005f ||
+                         fabsf(history->cam_y - world->cam_y) > 0.0005f ||
                          world->debug_overlay != 0;
 
     if (global_redraw) {
@@ -89,6 +91,8 @@ unsigned shoal_damage_update(ShoalDamage *history, const Shoal *world, const Sho
     history->food_kind = world->food_kind;
     history->debug_overlay = world->debug_overlay;
     history->hud_hidden = world->hud_hidden;
+    history->cam_x = world->cam_x;
+    history->cam_y = world->cam_y;
     history->time = world->time;
     return count;
 }

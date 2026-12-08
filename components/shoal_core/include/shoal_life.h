@@ -40,10 +40,17 @@ void shoal_life_draw_layer(const ShoalLife *life, int scene, uint16_t *pixels,
 void shoal_life_draw_lit(const ShoalLife *life, int scene, const uint16_t *plate,
                          const ShoalWaterOptics *opt, const ShoalLightingState *light,
                          uint16_t *pixels, int stride, int x, int y, int w, int h, bool front);
+void shoal_life_draw_3d(const ShoalLife *life, int scene, const uint16_t *plate,
+                        int plate_w, int src_ox,
+                        const ShoalWaterOptics *opt, const ShoalLightingState *light,
+                        float cam_x, bool diorama_3d,
+                        uint16_t *pixels, int stride, int x, int y, int w, int h, bool front);
 void shoal_life_startle(ShoalLife *life, int x, int y);
 bool shoal_life_graze(ShoalLife *life, int food_x, int food_y);
 // Stable painter order. Each rectangle includes bent leaves, tilt and contact shadow.
 void shoal_life_footprints(const ShoalLife *life, int scene, ShoalFootprint out[SHOAL_LIFE_OBJECTS]);
+void shoal_life_footprints_3d(const ShoalLife *life, int scene, float cam_x, bool diorama_3d,
+                              ShoalFootprint out[SHOAL_LIFE_OBJECTS]);
 // pixels points to the clip origin. Stride is measured in RGB565 pixels.
 void shoal_life_draw(const ShoalLife *life, int scene, uint16_t *pixels,
                      int stride, int x, int y, int w, int h);

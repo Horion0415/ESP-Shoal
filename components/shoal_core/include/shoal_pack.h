@@ -43,6 +43,7 @@ typedef struct {
     uint8_t occ_tiles[SHOAL_MAX_SCENES][160]; // 16x10 coarse occlusion max-layer tiles per scene
     uint16_t *lit_buffer; // Shared active circadian-graded 1024x600 RGB565 plate
     int lit_scene;
+    int lit_cam_ox;
     int lit_row_cursor;
     ShoalLightingState lit_state;
     bool lit_valid;
@@ -51,6 +52,12 @@ typedef struct {
 
 // Parse SHL5 single-species binary buffer into a ShoalSpeciesAsset descriptor.
 bool shoal_pack_parse_shl5(const uint8_t *blob, size_t size, ShoalSpeciesAsset *out);
+
+// Parse SHLY RLE diorama layer buffer into a ShoalLayer descriptor.
+bool shoal_pack_parse_shly(const uint8_t *blob, size_t size, ShoalLayer *out);
+
+// Parse SHAN real-video cinemagraph patch animation buffer into a ShoalAnim descriptor.
+bool shoal_pack_parse_shan(const uint8_t *blob, size_t size, ShoalAnim *out);
 
 // Parse SHH2 habitat binary config into ShoalHabitatSpec.
 bool shoal_pack_parse_habitat(const uint8_t *blob, size_t size, ShoalHabitatSpec *out);

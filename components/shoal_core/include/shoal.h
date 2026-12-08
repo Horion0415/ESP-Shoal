@@ -165,6 +165,35 @@ typedef struct {
     bool loaded;
 } ShoalSpeciesAsset;
 
+enum { SHOAL_MAX_ANIM_PATCHES = 4 };
+
+typedef struct {
+    int16_t x, y, w, h;
+    uint16_t frame_count;
+    uint16_t flags;
+    const uint16_t *palette; // 256-entry RGB565 palette dedicated to this cinemagraph patch
+    const uint8_t *frames;   // frame_count * w * h 8-bit indices
+} ShoalAnimPatch;
+
+typedef struct {
+    const uint8_t *blob;
+    size_t blob_size;
+    uint8_t patch_count;
+    uint8_t fps_hz;
+    ShoalAnimPatch patches[SHOAL_MAX_ANIM_PATCHES];
+} ShoalAnim;
+
+typedef struct {
+    int16_t x, y, w, h;
+    uint16_t frame_count;
+} ShoalAnimPatchMeta;
+
+typedef struct {
+    uint8_t patch_count;
+    uint8_t fps_hz;
+    ShoalAnimPatchMeta patches[SHOAL_MAX_ANIM_PATCHES];
+} ShoalAnimMeta;
+
 typedef struct {
     ShoalConfig config;
     ShoalEcology ecology;
@@ -196,15 +225,35 @@ typedef struct {
     uint8_t debug_overlay;
     bool hud_hidden;
     bool v2_optics;       // Enabled for full v2 underwater fusion; legacy tests stay deterministic
+    bool diorama_3d;      // True when 3-layer 3D glass aquarium dioramas (mid.lay + fore.lay) are active
+    float cam_x, cam_y;   // Smoothed 3D parallax camera angle in [-1, +1] (0 = dead center)
+    float cam_target_x, cam_target_y;
+    bool parallax_auto;   // Continuous smooth 3D camera sway (off = max-FPS retained mode)
+    ShoalAnimMeta anim_meta[SHOAL_MAX_SCENES]; // Metadata for loaded SHAN real-video cinemagraph patches
 } Shoal;
 
 typedef struct {
-    const uint16_t *pixels;       // Raw 1024x600 RGB565 backdrop plate
-    const uint8_t *mask;          // Legacy 1-bit foreground mask (optional if depth_map present)
+    const uint8_t *blob;          // Raw SHLY RLE layer bytes
+    size_t blob_size;
+    const uint32_t *row_offsets;  // height + 1 byte offsets into stream
+    const uint8_t *stream;        // RLE span stream
+    uint16_t width;
+    uint16_t height;
+    int16_t z_plane;              // World Z depth of this physical diorama plane (0=mid, +105=fore)
+    uint8_t tile_mask[24];        // Coarse 18x10 tile occupancy bitmask (64x60px tiles in source coords)
+} ShoalLayer;
+
+typedef struct {
+    const uint16_t *pixels;       // Raw 1024x600 or wide 1120x600 RGB565 far backdrop plate
+    const uint8_t *mask;          // Legacy 1-bit foreground mask (optional if depth_map/layers present)
     const uint8_t *depth_map;     // v2 1024x600 soft depth+alpha map: hi4=layer(0..15), lo4=alpha(0..15)
-    const uint16_t *lit_pixels;   // Optional circadian-graded 1024x600 RGB565 plate
-    const ShoalHabitatSpec *spec; // Optional v2 habitat metadata & optics
+    const uint16_t *lit_pixels;   // Optional circadian-graded 1024x600 RGB565 far viewport plate
+    const ShoalHabitatSpec *spec; // Optional v2/v3 habitat metadata & optics
     const uint8_t *occ_tiles;     // Optional 16x10 coarse tile max occluder layer (64x60px tiles)
+    uint16_t plate_w;             // 0 or 1024 = standard; 1120 = wide 3D parallax plate
+    ShoalLayer mid_layer;         // v3 physical midground hardscape (z = 0, SHLY RLE)
+    ShoalLayer fore_layer;        // v3 physical foreground glass frame (z = +105, SHLY RLE)
+    ShoalAnim anim;               // Real-video cinemagraph looping patches (anim.shn, SHAN)
 } ShoalBackdrop;
 
 typedef struct {
@@ -235,6 +284,8 @@ void shoal_cycle_light_mode(Shoal *world);
 void shoal_startle(Shoal *world, int x, int y);
 void shoal_tap(Shoal *world, int x, int y);
 void shoal_pointer_lure(Shoal *world, int x, int y, bool active);
+void shoal_set_camera(Shoal *world, float cam_x, float cam_y);
+void shoal_set_parallax_auto(Shoal *world, bool enabled);
 void shoal_feed(Shoal *world, int screen_x, int screen_y);
 void shoal_feed_kind(Shoal *world, int screen_x, int screen_y, ShoalFoodKind kind);
 bool shoal_spawn_fish(Shoal *world, int species);

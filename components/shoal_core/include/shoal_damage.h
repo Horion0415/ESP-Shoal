@@ -4,7 +4,7 @@
 
 typedef struct { int16_t x, y, w, h; } ShoalRect;
 enum {
-    SHOAL_DAMAGE_MAX = 16,
+    SHOAL_DAMAGE_MAX = 32,
     SHOAL_SHADOW_SLOT = SHOAL_MAX_FISH,
     SHOAL_FOOD_SLOT = SHOAL_SHADOW_SLOT + SHOAL_MAX_FISH,
     SHOAL_BUBBLE_SLOT = SHOAL_FOOD_SLOT + SHOAL_MAX_FOOD,
@@ -29,6 +29,7 @@ typedef struct {
     uint8_t food_kind;
     uint8_t debug_overlay;
     bool hud_hidden;
+    float cam_x, cam_y;
     bool initialized;
 } ShoalDamage;
 

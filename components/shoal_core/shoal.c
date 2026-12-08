@@ -85,7 +85,7 @@ static void step_bubbles(Shoal *s, float dt)
     const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
     float cur = opt->current_vx * 0.85f * s->current_scale;
 
-    // Tight vertical champagne bubble plume so bubbles cluster into ONE clean narrow dirty strip!
+    // Tight vertical champagne bubble plume + subtle organic plant/coral pearling micro-bubbles!
     if (s->diffuser_on && opt->diffuser_x > 0) {
         float rate = 2.6f + 1.4f * s->current_scale;
         if (random_unit(s) < rate * dt) {
@@ -95,6 +95,14 @@ static void step_bubbles(Shoal *s, float dt)
             float rad = 1.6f + random_unit(s) * 2.1f;
             shoal_emit_bubble(s, bx, by, bz, rad, 0);
         }
+    }
+    if (s->v2_optics && s->scene_count > SHOAL_SCENES && random_unit(s) < 0.70f * dt) {
+        // Real planted-tank & coral-reef oxygen pearling micro-bubbles rising from driftwood/stems/coral!
+        static const int16_t pearl_xy[4][2] = {{680, 320}, {285, 310}, {790, 340}, {755, 345}};
+        int sc = s->scene >= 0 && s->scene < 4 ? s->scene : 0;
+        shoal_emit_bubble(s, (float)pearl_xy[sc][0] + (random_unit(s) - 0.5f) * 160.f,
+                          (float)pearl_xy[sc][1] + (random_unit(s) - 0.5f) * 60.f,
+                          -18.f + random_unit(s) * 48.f, 1.2f + random_unit(s) * 0.8f, 1);
     }
 
     for (int i = 0; i < SHOAL_MAX_BUBBLES; ++i) {
@@ -134,9 +142,9 @@ static void assign_fish_home(Shoal *s, ShoalFish *f, unsigned idx)
 {
     const ShoalSpecies *sp = shoal_species_info(f->species);
     if (sp->flags & SHOAL_SP_ANEMONE_HOST) {
-        // Clownfish host around swaying reef anemone/coral cover
-        f->home_x = (idx & 1) ? 748.f : 284.f;
-        f->home_y = (idx & 1) ? 390.f : 408.f;
+        // Clownfish host directly inside the left & right Rose Bubble-Tip Sea Anemones on coral rock!
+        f->home_x = (idx & 1) ? 742.f : 272.f;
+        f->home_y = (idx & 1) ? 416.f : 430.f;
         f->home_z = (idx & 1) ? 28.f : -18.f;
     } else if (sp->flags & SHOAL_SP_CENTERPIECE) {
         f->home_x = 240.f + random_unit(s) * 540.f;
@@ -307,8 +315,28 @@ void shoal_pointer_lure(Shoal *s, int x, int y, bool active)
 {
     s->lure_active = active;
     if (active) {
-        s->lure_x = limit((float)x, 32.f, SHOAL_WIDTH - 32.f);
-        s->lure_y = limit((float)y, 48.f, SHOAL_HEIGHT - 48.f);
+        s->lure_x = limit((float)x, 68.f, SHOAL_WIDTH - 68.f);
+        s->lure_y = limit((float)y, 56.f, SHOAL_HEIGHT - 56.f);
+    }
+}
+
+void shoal_set_camera(Shoal *s, float cam_x, float cam_y)
+{
+    if (!s)
+        return;
+    s->cam_target_x = limit(cam_x, -1.0f, 1.0f);
+    s->cam_target_y = limit(cam_y, -1.0f, 1.0f);
+    s->parallax_auto = false;
+}
+
+void shoal_set_parallax_auto(Shoal *s, bool enabled)
+{
+    if (!s)
+        return;
+    s->parallax_auto = enabled;
+    if (!enabled) {
+        s->cam_target_x = 0.0f;
+        s->cam_target_y = 0.0f;
     }
 }
 
@@ -494,6 +522,23 @@ void shoal_bind_assets(Shoal *world, const ShoalAssets *assets)
     if (assets->stock_count > 0 && assets->stock_count <= SHOAL_MAX_STOCKS)
         world->stock_count = assets->stock_count;
     world->v2_optics = true;
+    world->diorama_3d = false;
+    for (int i = 0; i < world->scene_count && i < SHOAL_MAX_SCENES; ++i) {
+        if (assets->scenes[i].mid_layer.blob != NULL)
+            world->diorama_3d = true;
+        const ShoalAnim *an = &assets->scenes[i].anim;
+        if (an->blob && an->patch_count > 0) {
+            world->anim_meta[i].patch_count = an->patch_count;
+            world->anim_meta[i].fps_hz = an->fps_hz;
+            for (uint8_t p = 0; p < an->patch_count && p < SHOAL_MAX_ANIM_PATCHES; ++p) {
+                world->anim_meta[i].patches[p] = (ShoalAnimPatchMeta){
+                    .x = an->patches[p].x, .y = an->patches[p].y,
+                    .w = an->patches[p].w, .h = an->patches[p].h,
+                    .frame_count = an->patches[p].frame_count,
+                };
+            }
+        }
+    }
 }
 
 void shoal_feed_kind(Shoal *s, int x, int y, ShoalFoodKind kind)
@@ -546,10 +591,10 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
             if (f->state != SHOAL_FISH_BREATHE) {
                 f->state = SHOAL_FISH_BREATHE;
                 f->goal_x = limit(f->x + (random_unit(s) - 0.5f) * 140.f, 120.f, 900.f);
-                f->goal_y = 42.f;
+                f->goal_y = s->diorama_3d ? 54.f : 42.f;
                 f->goal_z = 12.f + random_unit(s) * 45.f;
             }
-            if (f->y <= 56.f) {
+            if (f->y <= (s->diorama_3d ? 66.f : 56.f)) {
                 // Gulp surface air and release bubbles; Betta & Gourami blow a cozy bubble-nest cluster!
                 int nbub = (f->species == BETTA || f->species == HONEY) ? 3 : 2;
                 for (int b = 0; b < nbub; ++b) {
@@ -592,22 +637,51 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                 f->goal_y = shoal_substrate_height(s->scene, f->goal_x, f->goal_z) - 9.f - random_unit(s) * 7.f;
             } else if (anemone_host) {
                 // Clownfish alternate between playfully patrolling and nestling deep inside their Sea Anemone!
-                bool nestle = (s->scene == 3) && (random_unit(s) < 0.42f);
+                bool nestle = (s->scene == 3) && (random_unit(s) < 0.46f);
                 if (nestle) {
                     f->goal_x = ((i & 1) ? 742.f : 272.f) + (random_unit(s) - .5f) * 26.f;
-                    f->goal_y = ((i & 1) ? 414.f : 428.f) + (random_unit(s) - .5f) * 20.f;
-                    f->goal_z = 26.f + (random_unit(s) - .5f) * 24.f;
+                    f->goal_y = ((i & 1) ? 416.f : 430.f) + (random_unit(s) - .5f) * 20.f;
+                    f->goal_z = 26.f + (random_unit(s) - .5f) * 22.f;
                 } else {
-                    f->goal_x = f->home_x + (random_unit(s) - .5f) * 170.f;
-                    f->goal_y = f->home_y + (random_unit(s) - .5f) * 115.f;
+                    f->goal_x = f->home_x + (random_unit(s) - .5f) * 165.f;
+                    f->goal_y = f->home_y + (random_unit(s) - .5f) * 110.f;
                     f->goal_z = f->home_z + (random_unit(s) - .5f) * 85.f;
                 }
                 f->state = SHOAL_FISH_HOST;
+            } else if (s->v2_optics && s->scene_count > SHOAL_SCENES &&
+                       (glass_grazer || centerpiece || f->species == BLUE_TANG ||
+                        f->species == YELLOW_TANG || f->species == MOORISH_IDOL) &&
+                       random_unit(s) < 0.34f) {
+                // Deep Bio-Tank Interaction: swim right up to real driftwood, boulders, leaves & corals to peck biofilm!
+                static const int16_t landmarks[4][4][3] = {
+                    // 0 WOOD: mossy driftwood upper fork, mid trunk moss, lower roots, left mossy stones
+                    {{560, 268, 16}, {710, 325, 18}, {600, 445, 22}, {220, 468, 28}},
+                    // 1 RIVER: sunlit main boulder top, middle river stone, far pebble slope, right Vallisneria
+                    {{250, 265, 18}, {380, 365, 24}, {625, 420, -15}, {885, 360, 12}},
+                    // 2 AMBER: giant sunlit Catappa leaf peak, leaf curl shelter, hanging roots, dark sand floor
+                    {{445, 275, 18}, {310, 375, 26}, {855, 255, 12}, {590, 465, 24}},
+                    // 3 REEF: left branching staghorn, left soft anemone ledge, right purple sea fan, right LPS coral
+                    {{160, 265, 18}, {275, 415, 24}, {825, 240, 18}, {740, 395, 24}},
+                };
+                int sc = s->scene >= 0 && s->scene < 4 ? s->scene : 0;
+                int lm = (int)(random_unit(s) * 4.f) & 3;
+                f->goal_x = (float)landmarks[sc][lm][0] + (random_unit(s) - 0.5f) * 32.f;
+                f->goal_y = (float)landmarks[sc][lm][1] + (random_unit(s) - 0.5f) * 24.f;
+                f->goal_z = (float)landmarks[sc][lm][2] + (random_unit(s) - 0.5f) * 20.f;
+                f->state = SHOAL_FISH_GRAZE;
             } else if (centerpiece && !sp->schooling) {
                 // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully with occasional hover-inspect pauses
-                f->goal_x = 135.f + random_unit(s) * 750.f;
-                f->goal_y = preferred_y_for_species(s, f->species);
-                f->goal_z = -75.f + random_unit(s) * 155.f;
+                if (s->diorama_3d && s->scene == 0 && random_unit(s) < 0.35f) {
+                    // Thread right through the mossy driftwood arch window!
+                    f->goal_x = 555.f + (random_unit(s) - 0.5f) * 85.f;
+                    f->goal_y = 305.f + (random_unit(s) - 0.5f) * 55.f;
+                    f->goal_z = f->z < 0.f ? (48.f + random_unit(s) * 45.f) : (-68.f + random_unit(s) * 35.f);
+                } else {
+                    f->goal_x = 135.f + random_unit(s) * 750.f;
+                    f->goal_y = preferred_y_for_species(s, f->species);
+                    f->goal_z = -75.f + random_unit(s) * 155.f;
+                }
+                f->state = SHOAL_FISH_CRUISE;
             } else {
                 // Reef Tangs occasionally visit the sandy cleaner shrimp station!
                 if (s->scene == 3 && (f->species == BLUE_TANG || f->species == YELLOW_TANG) &&
@@ -620,6 +694,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                     f->goal_y = (random_unit(s) - .5f) * 96.f;
                     f->goal_z = (random_unit(s) - .5f) * 90.f;
                 }
+                f->state = SHOAL_FISH_CRUISE;
             }
         }
     }
@@ -726,23 +801,75 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
         }
     }
 
-    // Soft 3D hardscape obstacle avoidance per habitat
-    float root_y = 277.f + (f->x - 575.f) * .34f;
-    if (s->scene == 0 && f->x > 420 && f->x < 870 && fabsf(f->y - root_y) < 48 &&
-        fabsf(f->z) < 48) {
-        dz += (f->z >= 0 ? 1 : -1) * .9f;
-        dy -= .38f;
+    // Soft 3D hardscape obstacle avoidance matched to our 4 unified single-exposure glass aquariums!
+    if (s->diorama_3d) {
+        if (s->scene == 0) {
+            // Unified ADA Driftwood arch: leave central arch window (x=450..660, y=225..420) wide open for swim-through!
+            bool in_arch_window = (f->x > 450.f && f->x < 660.f && f->y > 225.f && f->y < 420.f);
+            if (!in_arch_window && f->x > 250.f && f->x < 860.f && f->y > 140.f && f->y < 490.f && fabsf(f->z) < 34.f) {
+                dz += (f->z >= 0.f ? 0.85f : -0.85f);
+            }
+        } else if (!courting && s->scene == 1) {
+            // Unified ADA Iwagumi: three Seiryu Dragon Stones (Oyaishi left, Fukuishi center, Soeishi right)
+            if (f->x > 165.f && f->x < 425.f && f->y > 125.f && fabsf(f->z) < 40.f)
+                dz += f->z < 0.f ? -0.95f : 0.95f;
+            if (f->x > 435.f && f->x < 635.f && f->y > 245.f && fabsf(f->z) < 36.f)
+                dz += f->z < 0.f ? -0.80f : 0.80f;
+        } else if (!courting && s->scene == 2) {
+            // Unified Amazon Blackwater: weave organically between descending spiderwood roots (right) & mossy cave (left)
+            if (f->x > 555.f && f->x < 920.f && f->y < 480.f && fabsf(f->z) < 26.f)
+                dz += f->z < 0.f ? -0.60f : 0.60f;
+            if (f->x > 95.f && f->x < 410.f && f->y > 350.f && fabsf(f->z) < 35.f)
+                dz += 0.85f;
+        } else if (!courting && s->scene == 3) {
+            // Unified Rimless Coral Reef: twin branching Acropora live-rock islands framing wide sapphire lagoon
+            if (f->x < 390.f && f->y > 160.f && fabsf(f->z) < 46.f)
+                dz += f->z < 0.f ? -0.90f : 0.90f;
+            if (f->x > 610.f && f->y > 145.f && fabsf(f->z) < 46.f)
+                dz += f->z < 0.f ? -0.90f : 0.90f;
+        }
+        // Active hardscape biofilm pecking: when grazing fish reaches the driftwood/rock/coral, slow down, nibble & puff micro-bubble!
+        if (f->state == SHOAL_FISH_GRAZE && distance < 32.f && !feeding) {
+            speed *= 0.22f;
+            f->graze_timer += dt;
+            if (f->graze_timer > 0.65f) {
+                f->gape = 0.68f;
+                f->graze_timer = 0.f;
+                if (random_unit(s) < 0.45f) {
+                    shoal_emit_bubble(s, f->x + cosf(f->heading) * 14.f, f->y - 2.f, f->z, 1.3f, 1);
+                }
+            }
+        }
+    } else {
+        float root_y = 277.f + (f->x - 575.f) * .34f;
+        if (s->scene == 0 && f->x > 420 && f->x < 870 && fabsf(f->y - root_y) < 48 &&
+            fabsf(f->z) < 48) {
+            dz += (f->z >= 0 ? 1 : -1) * .9f;
+            dy -= .38f;
+        }
+        if (!courting && s->scene == 1 && f->x < 615 && f->y > 143 && fabsf(f->z) < 46)
+            dz += f->z < 0 ? -.95f : .95f;
+        if (!courting && s->scene == 2 && f->x > 125 && f->x < 505 && f->y > 252 && fabsf(f->z) < 35)
+            dz += .8f;
+        if (!courting && s->scene == 3) {
+            if (f->x < 290 && f->y > 235 && fabsf(f->z) < 55)
+                dz += f->z < 0 ? -0.9f : 0.9f;
+            if (f->x > 730 && f->y > 255 && fabsf(f->z) < 55)
+                dz += f->z < 0 ? -0.9f : 0.9f;
+        }
     }
-    if (!courting && s->scene == 1 && f->x < 615 && f->y > 143 && fabsf(f->z) < 46)
-        dz += f->z < 0 ? -.95f : .95f;
-    if (!courting && s->scene == 2 && f->x > 125 && f->x < 505 && f->y > 252 && fabsf(f->z) < 35)
-        dz += .8f;
-    if (!courting && s->scene == 3) {
-        // Reef bommies on left & right: steer smoothly through the central sandy canyon
-        if (f->x < 290 && f->y > 235 && fabsf(f->z) < 55)
-            dz += f->z < 0 ? -0.9f : 0.9f;
-        if (f->x > 730 && f->y > 255 && fabsf(f->z) < 55)
-            dz += f->z < 0 ? -0.9f : 0.9f;
+
+    // Active hardscape biofilm pecking on driftwood/boulders/leaves/corals: slow to hover, nibble & puff micro-bubble!
+    if (s->v2_optics && s->scene_count > SHOAL_SCENES && f->state == SHOAL_FISH_GRAZE && distance < 34.f && !feeding) {
+        speed *= 0.24f;
+        f->graze_timer += dt;
+        if (f->graze_timer > 0.65f) {
+            f->gape = 0.68f;
+            f->graze_timer = 0.f;
+            if (random_unit(s) < 0.45f) {
+                shoal_emit_bubble(s, f->x + cosf(f->heading) * 14.f, f->y - 2.f, f->z, 1.3f, 1);
+            }
+        }
     }
 
     if (bottom && s->ecology.sifts && s->ecology.sand_fish == i &&
@@ -780,7 +907,9 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
         speed += 100 * force;
     }
 
-    dx += limit((80 - f->x) / 48, 0, 2) - limit((f->x - 945) / 48, 0, 2);
+    float wall_l = s->diorama_3d ? 105.f : 80.f;
+    float wall_r = s->diorama_3d ? 919.f : 945.f;
+    dx += limit((wall_l - f->x) / 48, 0, 2) - limit((f->x - wall_r) / 48, 0, 2);
     dz += limit((-100 - f->z) / 32, 0, 2) - limit((f->z - 100) / 32, 0, 2);
 
     float turn = angle_error(atan2f(dz, dx), f->heading);
@@ -815,10 +944,13 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     float facing = cosf(f->heading);
     float vx = facing * f->speed;
 
-    // Subtle ambient water current gently nudges midwater fish
+    // Subtle ambient water current gently nudges midwater fish; keep strictly inside glass tank walls!
     float cur_push = bottom ? 0.f : opt->current_vx * 0.14f * s->current_scale;
-    f->x = limit(f->x + (vx + cur_push) * dt, 42, 982);
-    f->y = limit(f->y + f->lift * f->speed * dt, 38,
+    float min_x = s->diorama_3d ? 68.f : 42.f;
+    float max_x = s->diorama_3d ? 956.f : 982.f;
+    float min_y = s->diorama_3d ? 54.f : 38.f;
+    f->x = limit(f->x + (vx + cur_push) * dt, min_x, max_x);
+    f->y = limit(f->y + f->lift * f->speed * dt, min_y,
                  shoal_substrate_height(s->scene, f->x, f->z) - f->size * 8);
     f->z = limit(f->z + sinf(f->heading) * f->speed * dt, -152, 152);
 
@@ -856,6 +988,17 @@ void shoal_step(Shoal *s, float dt)
     if (s->light_mode == SHOAL_LIGHT_AUTO) {
         s->day_phase = fmodf(s->day_phase + dt * (1.0f / 240.0f), 1.0f);
     }
+    // Smooth spring-damped 3D parallax camera (locks still at target for max-FPS dirty-rect caching!)
+    if (s->parallax_auto) {
+        s->cam_target_x = 0.85f * sinf((float)s->time * 0.45f);
+        s->cam_target_y = 0.25f * sinf((float)s->time * 0.30f);
+    }
+    float dcx = s->cam_target_x - s->cam_x;
+    float dcy = s->cam_target_y - s->cam_y;
+    if (fabsf(dcx) < 0.0008f) s->cam_x = s->cam_target_x;
+    else s->cam_x += dcx * fminf(1.0f, 5.5f * dt);
+    if (fabsf(dcy) < 0.0008f) s->cam_y = s->cam_target_y;
+    else s->cam_y += dcy * fminf(1.0f, 5.5f * dt);
     update_motes(s);
     step_bubbles(s, dt);
     shoal_fauna_step(&s->fauna, dt, s->scene);

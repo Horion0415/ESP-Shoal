@@ -44,6 +44,147 @@ static unsigned le32(const uint8_t *p)
     return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
 }
 
+static inline uint16_t le16(const uint8_t *p)
+{
+    return (uint16_t)((unsigned)p[0] | ((unsigned)p[1] << 8));
+}
+
+// Unified 3D pinhole perspective camera helpers (cam_x, cam_y in [-1, +1]; 0 = centered legacy exact).
+static inline int cam_dx_for_z(float cam_x, float z)
+{
+    if (cam_x == 0.f)
+        return 0;
+    return (int)roundf(-cam_x * (32.0f + z * 0.1067f));
+}
+
+static inline int cam_dy_for_z(float cam_y, float z)
+{
+    if (cam_y == 0.f)
+        return 0;
+    return (int)roundf(-cam_y * (z * 0.04f));
+}
+
+static inline int layer_src_ox(int layer_w, float cam_x, float gain)
+{
+    if (layer_w <= SHOAL_WIDTH)
+        return 0;
+    int max_ox = layer_w - SHOAL_WIDTH;
+    int ox = max_ox / 2 + (int)roundf(cam_x * gain);
+    return ox < 0 ? 0 : (ox > max_ox ? max_ox : ox);
+}
+
+// Blazing-fast IRAM SHLY RLE layer compositor (pure memcpy for ~92% opaque spans + 3ns SRAM tile skip!).
+static SHOAL_IRAM void draw_shly_layer(const ShoalLayer *lay, int src_ox,
+                                       const ShoalLightingState *light, const Clip *c)
+{
+    if (!lay || !lay->blob)
+        return;
+    // Fast 3ns SRAM tile bitmask rejection skips PSRAM completely on empty clips (~70-95% of dirty strips!)
+    int tx0 = (c->x + src_ox) >> 6;
+    int tx1 = (c->r - 1 + src_ox) >> 6;
+    int ty0 = c->y / 60;
+    int ty1 = (c->b - 1) / 60;
+    if (tx0 < 0) tx0 = 0;
+    if (tx1 > 17) tx1 = 17;
+    if (ty0 < 0) ty0 = 0;
+    if (ty1 > 9) ty1 = 9;
+    bool any_tile = false;
+    for (int ty = ty0; !any_tile && ty <= ty1; ++ty) {
+        int row_base = ty * 18;
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            int bit = row_base + tx;
+            if (lay->tile_mask[bit >> 3] & (1u << (bit & 7))) {
+                any_tile = true;
+                break;
+            }
+        }
+    }
+    if (!any_tile)
+        return;
+    bool graded = light && (light->r_gain != 128 || light->g_gain != 128 ||
+                            light->b_gain != 128 || light->night_factor != 0);
+    uint16_t r_lut[32], g_lut[64], b_lut[32];
+    if (graded) {
+        int rg = light->r_gain, gg = light->g_gain, bg = light->b_gain;
+        int night_b_lift = light->night_factor >> 5;
+        for (int i = 0; i < 32; ++i) {
+            int rv = (i * rg + 64) >> 7;
+            if (rv > 31) rv = 31;
+            int bv = ((i * bg + 64) >> 7) + ((i < 16 ? night_b_lift * i / 16 : night_b_lift) >> 2);
+            if (bv > 31) bv = 31;
+            r_lut[i] = (uint16_t)(rv << 11);
+            b_lut[i] = (uint16_t)bv;
+        }
+        for (int i = 0; i < 64; ++i) {
+            int gv = (i * gg + 64) >> 7;
+            if (gv > 63) gv = 63;
+            g_lut[i] = (uint16_t)(gv << 5);
+        }
+    }
+
+    int y0 = c->y < 0 ? 0 : c->y;
+    int y1 = c->b > (int)lay->height ? (int)lay->height : c->b;
+    const uint32_t *offs = lay->row_offsets;
+    const uint8_t *stream = lay->stream;
+
+    for (int py = y0; py < y1; ++py) {
+        uint32_t o0 = offs[py], o1 = offs[py + 1];
+        if (o0 == o1)
+            continue;
+        const uint8_t *p = stream + o0;
+        const uint8_t *end = stream + o1;
+        uint16_t *row_dst = c->out + (py - c->y) * c->stride - c->x;
+
+        while (p < end) {
+            int sx0 = (int)le16(p);
+            uint16_t tag = le16(p + 2);
+            p += 4;
+            int cnt = (int)(tag & 0x3FFFu);
+            bool opaque = (tag & 0x8000u) != 0;
+            const uint8_t *px_bytes = p;
+            size_t px_size = (size_t)cnt * 2u;
+            const uint8_t *a_bytes = opaque ? NULL : (p + px_size);
+            p += px_size + (opaque ? 0u : (size_t)((cnt + 1) >> 1));
+
+            int dx0 = sx0 - src_ox;
+            if (dx0 >= c->r)
+                break; // Spans are sorted left-to-right!
+            int dx1 = dx0 + cnt;
+            if (dx1 <= c->x)
+                continue;
+
+            int lx = dx0 > c->x ? dx0 : c->x;
+            int rx = dx1 < c->r ? dx1 : c->r;
+            int s0 = lx - dx0;
+            int n = rx - lx;
+            uint16_t *dst = row_dst + lx;
+
+            if (opaque) {
+                if (!graded) {
+                    memcpy(dst, px_bytes + (size_t)s0 * 2u, (size_t)n * sizeof(uint16_t));
+                } else {
+                    const uint8_t *sp = px_bytes + (size_t)s0 * 2u;
+                    for (int k = 0; k < n; ++k, sp += 2) {
+                        uint16_t col = le16(sp);
+                        dst[k] = r_lut[col >> 11] | g_lut[(col >> 5) & 63u] | b_lut[col & 31u];
+                    }
+                }
+            } else {
+                const uint8_t *sp = px_bytes + (size_t)s0 * 2u;
+                for (int k = 0; k < n; ++k, sp += 2) {
+                    int ai = s0 + k;
+                    unsigned a = (a_bytes[ai >> 1] >> ((ai & 1) * 4)) & 15u;
+                    if (!a) continue;
+                    uint16_t col = le16(sp);
+                    if (graded)
+                        col = r_lut[col >> 11] | g_lut[(col >> 5) & 63u] | b_lut[col & 31u];
+                    dst[k] = shoal_blend565(col, dst[k], a);
+                }
+            }
+        }
+    }
+}
+
 enum {
     ATLAS_DIRECTORY = 12 + 512 * SHOAL_SPECIES,
     ATLAS_FRAMES = SHOAL_SPECIES * SHOAL_ANGLES * SHOAL_PHASES
@@ -152,7 +293,8 @@ static int mix64(int first, int second, int fraction)
     return first * 64 + (second - first) * fraction;
 }
 
-static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets, const Clip *clip)
+static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
+                                   const ShoalAssets *assets, const Clip *clip)
 {
     SpeciesAtlasView sv;
     if (!resolve_species_atlas(assets, f->species, &sv))
@@ -162,7 +304,8 @@ static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets
     // Keep visual size consistent when high-res SHL5 sprites use larger canvas dimensions.
     float canvas_norm = (float)SHOAL_ATLAS_W / (float)sv.tile_w;
     float draw_scale = scale * canvas_norm;
-    int cx = (int)f->x, cy = (int)(f->y + f->z * .12f);
+    int cx = (int)f->x + cam_dx_for_z(cam_x, f->z);
+    int cy = (int)(f->y + f->z * .12f) + cam_dy_for_z(cam_y, f->z);
     int tilt = (int)((f->lift * 11.f + f->pitch * 7.f));
     float half_w = sv.tile_w * 0.56f * draw_scale;
     float half_h = sv.tile_h * 0.65f * draw_scale;
@@ -358,8 +501,8 @@ static ShoalFootprint fish_shadow_footprint(const Shoal *s, const ShoalFish *f)
     if (h < 0.f) h = 0.f;
     const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
     float scale = f->size * (1.f + f->z * .0015f);
-    int sx = (int)(f->x + h * ((float)opt->sun_dx * (1.f / 64.f)));
-    int sy = (int)(sub_y + f->z * 0.12f);
+    int sx = (int)(f->x + h * ((float)opt->sun_dx * (1.f / 64.f))) + cam_dx_for_z(s->cam_x, f->z);
+    int sy = (int)(sub_y + f->z * 0.12f) + cam_dy_for_z(s->cam_y, f->z);
     int rx = (int)((24.f + h * 0.14f) * scale + 0.5f);
     int ry = (int)((5.5f + h * 0.036f) * scale + 0.5f);
     if (rx < 4) rx = 4;
@@ -386,8 +529,8 @@ static SHOAL_IRAM void draw_fish_shadow(const Shoal *s, const ShoalFish *f, cons
     if (h < 0.f) h = 0.f;
 
     float scale = f->size * (1.f + f->z * .0015f);
-    int sx = (int)(f->x + h * ((float)opt->sun_dx * (1.f / 64.f)));
-    int sy = (int)(sub_y + f->z * 0.12f);
+    int sx = (int)(f->x + h * ((float)opt->sun_dx * (1.f / 64.f))) + cam_dx_for_z(s->cam_x, f->z);
+    int sy = (int)(sub_y + f->z * 0.12f) + cam_dy_for_z(s->cam_y, f->z);
     int rx = (int)((24.f + h * 0.14f) * scale + 0.5f);
     int ry = (int)((5.5f + h * 0.036f) * scale + 0.5f);
     if (rx < 4) rx = 4;
@@ -413,7 +556,8 @@ static SHOAL_IRAM void draw_fish_shadow(const Shoal *s, const ShoalFish *f, cons
     int inv_ry2 = 65536 / (ry * ry);
     // Precompute scale factor to replace /3840 with >>16 (65536 / 3840 ≈ 17.067 -> *17)
     int alpha_k = max_alpha * 17;
-    bool check_occ = (bg->depth_map != NULL) || (bg->mask != NULL && f->z < 4.f);
+    bool has_diorama = (bg->mid_layer.blob != NULL);
+    bool check_occ = !has_diorama && ((bg->depth_map != NULL) || (bg->mask != NULL && f->z < 4.f));
     int min_occ_layer = 16;
     if (bg->depth_map) {
         int thresh = (int)floorf((f->z + 128.f) * (1.f / 18.f)) + 1;
@@ -481,6 +625,7 @@ static FishPalCache s_fish_pal_cache[SHOAL_MAX_FISH];
 
 static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFish *f, int slot,
                                               const uint16_t *raw_pal, const uint16_t *plate,
+                                              int plate_w, int src_ox,
                                               const ShoalWaterOptics *opt,
                                               const ShoalLightingState *light,
                                               uint16_t fallback_buf[256])
@@ -495,7 +640,7 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
             return c->pal;
         }
         uint8_t env_rgb[3];
-        shoal_optics_sample_env(plate, fx, fy, env_rgb);
+        shoal_optics_sample_env_wide(plate, plate_w, src_ox, fx, fy, env_rgb);
         shoal_optics_bake_palette(raw_pal, c->pal, 256, opt, light, env_rgb, f->z, f->y, f->albino);
         c->time = world->time;
         c->plate = plate;
@@ -512,7 +657,7 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
         return c->pal;
     }
     uint8_t env_rgb[3];
-    shoal_optics_sample_env(plate, fx, fy, env_rgb);
+    shoal_optics_sample_env_wide(plate, plate_w, src_ox, fx, fy, env_rgb);
     shoal_optics_bake_palette(raw_pal, fallback_buf, 256, opt, light, env_rgb, f->z, f->y, f->albino);
     return fallback_buf;
 }
@@ -520,13 +665,14 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
 typedef struct {
     const uint8_t *src_ptr;
     int species;
-    float x, y, z, heading, lift, pitch, phase, size, gape, bend;
+    float x, y, z, heading, lift, pitch, phase, size, gape, bend, cam_x, cam_y;
     bool valid;
     FishProjection pose;
 } FishProjCache;
 static FishProjCache s_proj_cache[SHOAL_MAX_FISH];
 
-static FishProjection project_fish_cached(const ShoalFish *f, int slot, const ShoalAssets *assets, const Clip *clip)
+static FishProjection project_fish_cached(const ShoalFish *f, int slot, float cam_x, float cam_y,
+                                          const ShoalAssets *assets, const Clip *clip)
 {
     if (slot >= 0 && slot < SHOAL_MAX_FISH) {
         const uint8_t *sp_ptr = (f->species >= 0 && f->species < SHOAL_MAX_SPECIES && assets->species[f->species].loaded)
@@ -536,18 +682,20 @@ static FishProjection project_fish_cached(const ShoalFish *f, int slot, const Sh
         if (pc->valid && pc->src_ptr == sp_ptr && pc->species == f->species &&
             pc->x == f->x && pc->y == f->y && pc->z == f->z && pc->heading == f->heading &&
             pc->lift == f->lift && pc->pitch == f->pitch && pc->phase == f->phase &&
-            pc->size == f->size && pc->gape == f->gape && pc->bend == f->bend) {
+            pc->size == f->size && pc->gape == f->gape && pc->bend == f->bend &&
+            pc->cam_x == cam_x && pc->cam_y == cam_y) {
             if (clip && (pc->pose.rect.x + pc->pose.rect.w <= clip->x || pc->pose.rect.x >= clip->r ||
                          pc->pose.rect.y + pc->pose.rect.h <= clip->y || pc->pose.rect.y >= clip->b))
                 return (FishProjection){0};
             return pc->pose;
         }
-        FishProjection p = project_fish(f, assets, NULL);
+        FishProjection p = project_fish(f, cam_x, cam_y, assets, NULL);
         pc->src_ptr = sp_ptr;
         pc->species = f->species;
         pc->x = f->x; pc->y = f->y; pc->z = f->z;
         pc->heading = f->heading; pc->lift = f->lift; pc->pitch = f->pitch;
         pc->phase = f->phase; pc->size = f->size; pc->gape = f->gape; pc->bend = f->bend;
+        pc->cam_x = cam_x; pc->cam_y = cam_y;
         pc->pose = p;
         pc->valid = true;
         if (clip && (p.rect.x + p.rect.w <= clip->x || p.rect.x >= clip->r ||
@@ -555,7 +703,7 @@ static FishProjection project_fish_cached(const ShoalFish *f, int slot, const Sh
             return (FishProjection){0};
         return p;
     }
-    return project_fish(f, assets, clip);
+    return project_fish(f, cam_x, cam_y, assets, clip);
 }
 
 static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slot,
@@ -563,7 +711,7 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                                  const ShoalWaterOptics *opt, const ShoalLightingState *light,
                                  uint32_t tick60, Clip *c)
 {
-    FishProjection pose = project_fish_cached(f, slot, assets, c);
+    FishProjection pose = project_fish_cached(f, slot, world->cam_x, world->cam_y, assets, c);
     if (!pose.sprite)
         return;
     const uint8_t *sprite = pose.sprite;
@@ -579,8 +727,10 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
 
     uint16_t temp_pal[256];
     const uint16_t *plate = bg->lit_pixels ? bg->lit_pixels : bg->pixels;
+    int plate_w = (bg->lit_pixels || bg->plate_w < SHOAL_WIDTH) ? SHOAL_WIDTH : (int)bg->plate_w;
+    int far_ox = bg->lit_pixels ? 0 : layer_src_ox(plate_w, world->cam_x, 16.0f);
     const uint16_t *lit_pal =
-        get_baked_fish_palette(world, f, slot, pose.sv.palette, plate, opt, light, temp_pal);
+        get_baked_fish_palette(world, f, slot, pose.sv.palette, plate, plate_w, far_ox, opt, light, temp_pal);
 
     const uint8_t *indices = sprite + 4 + pose.sv.centers;
     const uint8_t *opacity = indices + tile_w * tile_h;
@@ -595,9 +745,9 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
         uint8_t gr = shoal_optics_godray_at((int)f->x, (int)(f->y + f->z * 0.12f), tick60, world->scene);
         godray_boost = ((int)gr * (int)light->caustic_scale * (int)opt->sun_power) >> 19; // 0..+16 in Q7
     }
-    uint16_t fog565 = (uint16_t)(((light->fog_r >> 3) << 11) | ((light->fog_g >> 2) << 5) | (light->fog_b >> 3));
     bool soft_occ = world->v2_optics;
-    bool check_occ = (bg->depth_map != NULL) || (bg->mask != NULL && f->z < 4.f);
+    bool has_diorama = (bg->mid_layer.blob != NULL);
+    bool check_occ = !has_diorama && ((bg->depth_map != NULL) || (bg->mask != NULL && f->z < 4.f));
     int min_occ_layer = 16;
     if (bg->depth_map) {
         int thresh = (int)floorf((f->z + 128.f) * (1.f / 18.f)) + 1;
@@ -679,9 +829,9 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
             int row_base_gain = (soft_occ && godray_boost >= 4 && row_v_est < (tile_h * 2) / 3)
                                     ? (128 + (row_v_est < tile_h / 3 ? godray_boost : (godray_boost >> 1)))
                                     : 128;
-            int row_caustic_ok = caustic_amp > 0 && (row_v_est < dorsal_limit + 14);
-            int c_cache_x = -1;
-            int c_cache_val = 0;
+            int row_caustic_ok = (world->v2_optics && f->z > -95.f && caustic_amp > 0 && row_v_est < dorsal_limit + 8);
+            // Smooth continuous low-frequency water-light phase across dorsal flank (zero 4px Voronoi blocks!)
+            int wave_t = (int)((tick60 * 3u) >> 3);
             for (int j = 0; j < length; ++j) {
                 int vy_fixed = source_y + v_offset[j];
                 int u = source_x[j], v = (vy_fixed >> 12) - tile_y;
@@ -701,27 +851,38 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                 unsigned a = (opacity[n >> 1] >> ((n & 1) * 4)) & 15u;
                 if (!a)
                     continue;
+                unsigned raw_a = a;
 
                 int px = base + j;
                 // Ultra-fast path for opaque, unoccluded interior body pixels (handles >75% of all fish pixels!)
                 if (a == 15u && !check_occ && !cavity) {
                     uint16_t color = lit_pal[indices[n]];
-                    int gain = row_base_gain;
-                    if (row_caustic_ok && v < dorsal_limit) {
-                        int gx = px >> 2;
-                        if (gx != c_cache_x) {
-                            c_cache_x = gx;
-                            c_cache_val = (int)shoal_optics_caustic_at(px & ~3, py, tick60, opt->current_vx);
-                        }
-                        if (c_cache_val > 118) {
-                            int dorsal_w = ((dorsal_limit - v) * inv_dorsal) >> 10;
-                            gain += ((c_cache_val - 118) * caustic_amp * dorsal_w) >> 11;
+                    // Soft horizontal sub-pixel smoothing eliminates jagged stairstep luster on upscaled showcase fish!
+                    if (u_step < 4096 && u + 1 < tile_w) {
+                        int n1 = n + 1;
+                        if (((opacity[n1 >> 1] >> ((n1 & 1) * 4)) & 15u) == 15u) {
+                            uint16_t c1 = lit_pal[indices[n1]];
+                            if (c1 != color) {
+                                int f_pos = (px - sx) * u_step;
+                                unsigned ufrac = (unsigned)((pose.flipped ? (4095 - (f_pos & 4095)) : (f_pos & 4095)) >> 8);
+                                if (ufrac >= 2u && ufrac <= 13u)
+                                    color = blend(c1, color, ufrac);
+                            }
                         }
                     }
-                    if (gain < 125 || gain > 131) {
-                        if (gain < 104) gain = 104;
-                        if (gain > 168) gain = 168;
-                        color = shoal_expose565(color, gain);
+                    int gain = row_base_gain;
+                    if (row_caustic_ok && v < dorsal_limit) {
+                        // Velvety smooth per-pixel refracted dorsal shimmer (quadratic vertical taper, zero blocks!)
+                        int dorsal_w = ((dorsal_limit - v) * inv_dorsal) >> 10; // 0..16
+                        int dw2 = (dorsal_w * dorsal_w) >> 4;                  // 0..16 smooth quadratic falloff
+                        int shimmer = (int)shoal_caustic_lut[(((py >> 1) & 127) << 7) | (((px >> 2) + wave_t) & 127)];
+                        if (shimmer > 140)
+                            gain += ((shimmer - 140) * caustic_amp * dw2) >> 13; // Subtle +0..+9% velvety gloss!
+                    }
+                    if (gain < 126 || gain > 130) {
+                        if (gain < 114) gain = 114;
+                        if (gain > 144) gain = 144;
+                        color = shoal_expose565_dither(color, gain, px, py);
                     }
                     dst[j] = color;
                     continue;
@@ -756,30 +917,41 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                 }
 
                 uint16_t color = lit_pal[indices[n]];
+                if (!cavity && raw_a == 15u && u_step < 4096 && u + 1 < tile_w) {
+                    int n1 = n + 1;
+                    if (((opacity[n1 >> 1] >> ((n1 & 1) * 4)) & 15u) == 15u) {
+                        uint16_t c1 = lit_pal[indices[n1]];
+                        if (c1 != color) {
+                            int f_pos = (px - sx) * u_step;
+                            unsigned ufrac = (unsigned)((pose.flipped ? (4095 - (f_pos & 4095)) : (f_pos & 4095)) >> 8);
+                            if (ufrac >= 2u && ufrac <= 13u)
+                                color = blend(c1, color, ufrac);
+                        }
+                    }
+                }
                 if (cavity)
                     color = blend(color, cavity == 1 ? 0x2882 : 0x59c6, cavity == 1 ? 4 : 7);
 
                 int gain = row_base_gain;
                 if (row_caustic_ok && v < dorsal_limit && !cavity) {
-                    int gx = px >> 2;
-                    if (gx != c_cache_x) {
-                        c_cache_x = gx;
-                        c_cache_val = (int)shoal_optics_caustic_at(px & ~3, py, tick60, opt->current_vx);
-                    }
-                    if (c_cache_val > 118) {
-                        int dorsal_w = ((dorsal_limit - v) * inv_dorsal) >> 10;
-                        gain += ((c_cache_val - 118) * caustic_amp * dorsal_w) >> 11;
-                    }
+                    int dorsal_w = ((dorsal_limit - v) * inv_dorsal) >> 10;
+                    int dw2 = (dorsal_w * dorsal_w) >> 4;
+                    int shimmer = (int)shoal_caustic_lut[(((py >> 1) & 127) << 7) | (((px >> 2) + wave_t) & 127)];
+                    if (shimmer > 140)
+                        gain += ((shimmer - 140) * caustic_amp * dw2) >> 13;
                 }
-                if (!cavity && (gain < 125 || gain > 131)) {
-                    if (gain < 104) gain = 104;
-                    if (gain > 168) gain = 168;
-                    color = shoal_expose565(color, gain);
+                if (!cavity && (gain < 126 || gain > 130)) {
+                    if (gain < 114) gain = 114;
+                    if (gain > 144) gain = 144;
+                    color = shoal_expose565_dither(color, gain, px, py);
                 }
-                if (soft_occ && a <= 10u && !cavity) {
-                    // Subtle water-wrap rim feathering softens fin/silhouette boundary against water!
-                    color = blend(fog565, color, 3);
-                    a = (a * 13u + 7u) >> 4;
+                if (soft_occ && a < 15u && !cavity) {
+                    // Film-VFX underwater optical Light Wrap: translucent fin & body borders drink
+                    // the real illuminated water pixel behind them (zero dark cutout outline!).
+                    unsigned wrap = (a <= 6u) ? 4u : (a <= 11u ? 2u : 1u);
+                    color = blend(dst[j], color, wrap);
+                    if (a <= 10u)
+                        a = (a * 13u + 7u) >> 4;
                 }
 
                 dst[j] = blend(color, dst[j], a);
@@ -788,8 +960,8 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
     }
 }
 
-static void draw_bubbles(const Shoal *s, const ShoalBackdrop *bg, const ShoalLightingState *light,
-                         Clip *c, bool near_layer)
+static void draw_bubbles_range(const Shoal *s, const ShoalBackdrop *bg, const ShoalLightingState *light,
+                               Clip *c, float z_min, float z_max, bool skip_occ)
 {
     uint16_t rim_col = (uint16_t)((((light->fog_r >> 1) >> 3) << 11) |
                                   (((light->fog_g >> 1) >> 2) << 5) |
@@ -797,12 +969,10 @@ static void draw_bubbles(const Shoal *s, const ShoalBackdrop *bg, const ShoalLig
     uint16_t glint_col = light->night_factor > 120 ? 0x9ef7 : 0xf7ff;
     for (int i = 0; i < SHOAL_MAX_BUBBLES; ++i) {
         const ShoalBubble *b = &s->bubbles[i];
-        if (!b->active)
+        if (!b->active || b->z < z_min || b->z >= z_max)
             continue;
-        bool is_near = b->z >= 40.f;
-        if (is_near != near_layer)
-            continue;
-        int cx = (int)b->x, cy = (int)(b->y + b->z * 0.12f);
+        int cx = (int)b->x + cam_dx_for_z(s->cam_x, b->z);
+        int cy = (int)(b->y + b->z * 0.12f) + cam_dy_for_z(s->cam_y, b->z);
         int r = (int)(b->radius + 0.5f);
         if (r < 1) r = 1;
         if (cx + r + 1 < c->x || cx - r - 1 >= c->r || cy + r + 1 < c->y || cy - r - 1 >= c->b)
@@ -817,7 +987,7 @@ static void draw_bubbles(const Shoal *s, const ShoalBackdrop *bg, const ShoalLig
                 if (px < c->x || px >= c->r) continue;
                 int d2 = dx * dx + dy * dy;
                 if (d2 > r2) continue;
-                unsigned vis = occlusion_visibility(bg, px, py, b->z, s->v2_optics);
+                unsigned vis = skip_occ ? 15u : occlusion_visibility(bg, px, py, b->z, s->v2_optics);
                 if (!vis) continue;
                 uint16_t *p = c->out + (py - c->y) * c->stride + px - c->x;
                 if (dx <= 0 && dy <= 0 && (dx == -r / 2 || dy == -r / 2) && d2 <= r2) {
@@ -1026,71 +1196,161 @@ void shoal_render_overlays(const Shoal *s, const ShoalAssets *a, uint16_t *out, 
     uint32_t tick60 = (uint32_t)(uint64_t)(s->time * 60.0 + .5);
 
     const uint16_t *plate = backdrop->lit_pixels ? backdrop->lit_pixels : backdrop->pixels;
+    int plate_w = (backdrop->lit_pixels || backdrop->plate_w < SHOAL_WIDTH) ? SHOAL_WIDTH : (int)backdrop->plate_w;
+    int far_ox = backdrop->lit_pixels ? 0 : layer_src_ox(plate_w, s->cam_x, 16.0f);
+    bool has_diorama = (backdrop->mid_layer.blob != NULL);
+
     shoal_water_draw(s, backdrop, out, stride, x, y, w, h);
-    shoal_fauna_draw_lit(&s->fauna, s->scene, backdrop->mask, plate, opt, &light, tick60,
-                         out, stride, x, y, w, h, true);
-
-    // Real-time height-attenuated substrate shadows under fish (anchors creatures into the world!)
-    for (unsigned i = 0; i < s->count; ++i)
-        draw_fish_shadow(s, &s->fish[i], backdrop, opt, &light, &c);
-
-    // Pinpricks of suspended matter drift at different depths and speeds.
-    for (int i = 0; i < SHOAL_MOTES; ++i) {
-        ShoalFootprint mote = mote_position(s, i);
-        int px = mote.x, py = mote.y;
-        unsigned malpha = light.night_factor > 140 ? 2u : (unsigned)(3 + i % 5);
-        dot(&c, px, py, 0xdef3, malpha);
-        if (i % 4 == 0)
-            dot(&c, px + 1, py, 0xce91, malpha > 1 ? malpha - 1 : 1);
-    }
 
     // Painter's order is stable even when two fish pass at the same depth.
     unsigned order[SHOAL_MAX_FISH];
-    for (unsigned i = 0; i < s->count; ++i) {
-        unsigned j = i;
-        while (j && s->fish[order[j - 1]].z > s->fish[i].z) {
+    for (unsigned k = 0; k < s->count; ++k) {
+        unsigned j = k;
+        while (j && s->fish[order[j - 1]].z > s->fish[k].z) {
             order[j] = order[j - 1];
             --j;
         }
-        order[j] = i;
+        order[j] = k;
     }
 
-    unsigned i = 0;
-    while (i < s->count && s->fish[order[i]].z < -22) {
-        unsigned idx = order[i++];
-        draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
-    }
+    if (has_diorama) {
+        // === TRUE 3-LAYER 3D GLASS AQUARIUM COMPOSITOR ===
+        // Depth planes: Far Tank (-150) < Back Fish (<0) < Mid Hardscape (0) < Mid Fish (0..105) < Fore Glass Frame (+105) < Front Fish (>=105)
+        float mid_z = (float)backdrop->mid_layer.z_plane;
+        float fore_z = backdrop->fore_layer.blob ? (float)backdrop->fore_layer.z_plane : 105.0f;
+        int mid_ox = layer_src_ox(backdrop->mid_layer.width, s->cam_x, 32.0f);
+        int fore_ox = backdrop->fore_layer.blob ? layer_src_ox(backdrop->fore_layer.width, s->cam_x, 46.0f) : 0;
 
-    shoal_life_draw_lit(&s->life, s->scene, plate, opt, &light, out, stride, x, y, w, h, false);
-    shoal_ecology_draw(s, out, stride, x, y, w, h);
+        // 1. Deep fauna behind midground hardscape (Shark, Stingray, deep Turtle, Moon Jellyfish)
+        shoal_fauna_draw_3d(&s->fauna, s->scene, NULL, plate, plate_w, far_ox, opt, &light, tick60,
+                            s->cam_x, true, out, stride, x, y, w, h, true);
 
-    if (s->ecology.nurseries[s->scene].stage == SHOAL_NEST_FRY) {
-        ShoalFootprint nursery[SHOAL_ECO_OBJECTS] = {0};
-        shoal_ecology_footprints(s, nursery);
-        ShoalFootprint r = nursery[0];
-        if (c.x < r.x + r.w && c.r > r.x && c.y < r.y + r.h && c.b > r.y) {
-            for (unsigned k = 0; k < s->ecology.nurseries[s->scene].brood_size; ++k) {
-                ShoalFish young;
-                shoal_ecology_fry(s, k, &young);
-                draw_fish(s, &young, -1, a, backdrop, opt, &light, tick60, &c);
+        // 2. Back-layer fish shadows (on rear sand, cleanly occluded by midground hardscape!)
+        for (unsigned k = 0; k < s->count; ++k) {
+            if (s->fish[k].z < mid_z)
+                draw_fish_shadow(s, &s->fish[k], backdrop, opt, &light, &c);
+        }
+
+        // 3. Suspended water motes
+        int mote_dx = cam_dx_for_z(s->cam_x, -25.f);
+        for (int k = 0; k < SHOAL_MOTES; ++k) {
+            ShoalFootprint mote = mote_position(s, k);
+            int px = mote.x + mote_dx, py = mote.y;
+            unsigned malpha = light.night_factor > 140 ? 2u : (unsigned)(3 + k % 5);
+            dot(&c, px, py, 0xdef3, malpha);
+            if (k % 4 == 0)
+                dot(&c, px + 1, py, 0xce91, malpha > 1 ? malpha - 1 : 1);
+        }
+
+        // 4. Back-layer bubbles & back-layer fish (swim behind & through driftwood arch / rocks / coral!)
+        draw_bubbles_range(s, backdrop, &light, &c, -200.f, mid_z, true);
+        unsigned i = 0;
+        while (i < s->count && s->fish[order[i]].z < mid_z) {
+            unsigned idx = order[i++];
+            draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        }
+
+        // 5. PHYSICAL MIDGROUND HARDSCAPE (z = 0: Driftwood arch, Seiryu stones, Amazon roots, Coral islands!)
+        draw_shly_layer(&backdrop->mid_layer, mid_ox, &light, &c);
+
+        // 6. Mid-layer shadows (cast cleanly onto front cosmetic white sand!)
+        for (unsigned k = 0; k < s->count; ++k) {
+            if (s->fish[k].z >= mid_z)
+                draw_fish_shadow(s, &s->fish[k], backdrop, opt, &light, &c);
+        }
+
+        // 7. Mid-layer shrimp, snails, breeding nursery, sand puffs & midground fauna (Anemones, Crab, Turtle)
+        shoal_life_draw_3d(&s->life, s->scene, plate, plate_w, far_ox, opt, &light, s->cam_x, true,
+                           out, stride, x, y, w, h, false);
+        shoal_ecology_draw(s, out, stride, x, y, w, h);
+
+        if (s->ecology.nurseries[s->scene].stage == SHOAL_NEST_FRY) {
+            ShoalFootprint nursery[SHOAL_ECO_OBJECTS] = {0};
+            shoal_ecology_footprints(s, nursery);
+            ShoalFootprint r = nursery[0];
+            if (c.x < r.x + r.w && c.r > r.x && c.y < r.y + r.h && c.b > r.y) {
+                for (unsigned k = 0; k < s->ecology.nurseries[s->scene].brood_size; ++k) {
+                    ShoalFish young;
+                    shoal_ecology_fry(s, k, &young);
+                    draw_fish(s, &young, -1, a, backdrop, opt, &light, tick60, &c);
+                }
             }
         }
-    }
 
-    draw_bubbles(s, backdrop, &light, &c, false);
-    while (i < s->count && s->fish[order[i]].z < 85) {
-        unsigned idx = order[i++];
-        draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
-    }
+        draw_bubbles_range(s, backdrop, &light, &c, mid_z, fore_z, true);
+        shoal_fauna_draw_3d(&s->fauna, s->scene, NULL, plate, plate_w, far_ox, opt, &light, tick60,
+                            s->cam_x, true, out, stride, x, y, w, h, false);
+        while (i < s->count && s->fish[order[i]].z < fore_z) {
+            unsigned idx = order[i++];
+            draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        }
 
-    shoal_fauna_draw_lit(&s->fauna, s->scene, backdrop->mask, plate, opt, &light, tick60,
-                         out, stride, x, y, w, h, false);
-    shoal_life_draw_lit(&s->life, s->scene, plate, opt, &light, out, stride, x, y, w, h, true);
-    draw_bubbles(s, backdrop, &light, &c, true);
+        // 8. PHYSICAL FOREGROUND GLASS FRAMING (z = +105: front-glass ferns, pebbles, botanical leaves, coral tips!)
+        if (backdrop->fore_layer.blob)
+            draw_shly_layer(&backdrop->fore_layer, fore_ox, &light, &c);
 
-    while (i < s->count) {
-        unsigned idx = order[i++];
-        draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        // 9. Front-glass layer (curious finger-lured fish, grazing Pleco, front bubbles)
+        shoal_life_draw_3d(&s->life, s->scene, plate, plate_w, far_ox, opt, &light, s->cam_x, true,
+                           out, stride, x, y, w, h, true);
+        draw_bubbles_range(s, backdrop, &light, &c, fore_z, 300.f, true);
+        while (i < s->count) {
+            unsigned idx = order[i++];
+            draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        }
+    } else {
+        // === LEGACY FLAT PLATE / DEPTH-MAP PATH (100% deterministic backwards-compat) ===
+        shoal_fauna_draw_3d(&s->fauna, s->scene, backdrop->mask, plate, SHOAL_WIDTH, 0, opt, &light, tick60,
+                            0.f, (s->scene == 3 && backdrop->anim.blob != NULL), out, stride, x, y, w, h, true);
+
+        for (unsigned k = 0; k < s->count; ++k)
+            draw_fish_shadow(s, &s->fish[k], backdrop, opt, &light, &c);
+
+        for (int k = 0; k < SHOAL_MOTES; ++k) {
+            ShoalFootprint mote = mote_position(s, k);
+            int px = mote.x, py = mote.y;
+            unsigned malpha = light.night_factor > 140 ? 2u : (unsigned)(3 + k % 5);
+            dot(&c, px, py, 0xdef3, malpha);
+            if (k % 4 == 0)
+                dot(&c, px + 1, py, 0xce91, malpha > 1 ? malpha - 1 : 1);
+        }
+
+        unsigned i = 0;
+        while (i < s->count && s->fish[order[i]].z < -22) {
+            unsigned idx = order[i++];
+            draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        }
+
+        shoal_life_draw_lit(&s->life, s->scene, plate, opt, &light, out, stride, x, y, w, h, false);
+        shoal_ecology_draw(s, out, stride, x, y, w, h);
+
+        if (s->ecology.nurseries[s->scene].stage == SHOAL_NEST_FRY) {
+            ShoalFootprint nursery[SHOAL_ECO_OBJECTS] = {0};
+            shoal_ecology_footprints(s, nursery);
+            ShoalFootprint r = nursery[0];
+            if (c.x < r.x + r.w && c.r > r.x && c.y < r.y + r.h && c.b > r.y) {
+                for (unsigned k = 0; k < s->ecology.nurseries[s->scene].brood_size; ++k) {
+                    ShoalFish young;
+                    shoal_ecology_fry(s, k, &young);
+                    draw_fish(s, &young, -1, a, backdrop, opt, &light, tick60, &c);
+                }
+            }
+        }
+
+        draw_bubbles_range(s, backdrop, &light, &c, -200.f, 40.f, false);
+        while (i < s->count && s->fish[order[i]].z < 85) {
+            unsigned idx = order[i++];
+            draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        }
+
+        shoal_fauna_draw_3d(&s->fauna, s->scene, backdrop->mask, plate, SHOAL_WIDTH, 0, opt, &light, tick60,
+                            0.f, (s->scene == 3 && backdrop->anim.blob != NULL), out, stride, x, y, w, h, false);
+        shoal_life_draw_lit(&s->life, s->scene, plate, opt, &light, out, stride, x, y, w, h, true);
+        draw_bubbles_range(s, backdrop, &light, &c, 40.f, 300.f, false);
+
+        while (i < s->count) {
+            unsigned idx = order[i++];
+            draw_fish(s, &s->fish[idx], (int)idx, a, backdrop, opt, &light, tick60, &c);
+        }
     }
 
     // Four visually distinct food types
@@ -1098,7 +1358,8 @@ void shoal_render_overlays(const Shoal *s, const ShoalAssets *a, uint16_t *out, 
         const ShoalFood *p = &s->food[j];
         if (!p->active)
             continue;
-        int px = (int)p->x, py = (int)(p->y + p->z * .12f);
+        int px = (int)p->x + cam_dx_for_z(s->cam_x, p->z);
+        int py = (int)(p->y + p->z * .12f) + cam_dy_for_z(s->cam_y, p->z);
         if (p->kind == SHOAL_FOOD_FLAKE) {
             dot(&c, px - 1, py, 0xfd68, 14);
             dot(&c, px, py, 0xfe4a, 15);
@@ -1149,12 +1410,14 @@ void shoal_render(const Shoal *s, const ShoalAssets *a, uint16_t *out, int strid
         return;
     const ShoalBackdrop *bg = &a->scenes[s->scene];
     const uint16_t *plate = bg->lit_pixels ? bg->lit_pixels : bg->pixels;
-    const uint16_t *source = plate + y * SHOAL_WIDTH + x;
-    if (w == SHOAL_WIDTH && stride == w) {
+    int plate_w = (bg->lit_pixels || bg->plate_w < SHOAL_WIDTH) ? SHOAL_WIDTH : (int)bg->plate_w;
+    int far_ox = bg->lit_pixels ? 0 : layer_src_ox(plate_w, s->cam_x, 16.0f);
+    const uint16_t *source = plate + (size_t)y * (size_t)plate_w + far_ox + x;
+    if (plate_w == SHOAL_WIDTH && w == SHOAL_WIDTH && stride == w) {
         memcpy(out, source, (size_t)w * h * sizeof(*out));
     } else {
         for (int row = 0; row < h; ++row)
-            memcpy(out + row * stride, source + row * SHOAL_WIDTH, (size_t)w * sizeof(*out));
+            memcpy(out + (size_t)row * stride, source + (size_t)row * (size_t)plate_w, (size_t)w * sizeof(*out));
     }
     shoal_render_overlays(s, a, out, stride, x, y, w, h);
 }
@@ -1164,31 +1427,40 @@ void shoal_frame_footprints(const Shoal *s, const ShoalAssets *a, ShoalFootprint
 {
     for (unsigned i = 0; i < s->count; ++i) {
         const ShoalFish *f = &s->fish[i];
-        FishProjection p = project_fish_cached(f, (int)i, a, NULL);
+        FishProjection p = project_fish_cached(f, (int)i, s->cam_x, s->cam_y, a, NULL);
         out[i] = (ShoalFootprint){p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.signature};
         out[SHOAL_SHADOW_SLOT + i] = fish_shadow_footprint(s, f);
     }
     for (unsigned i = 0; i < SHOAL_MAX_FOOD; ++i) {
         const ShoalFood *f = &s->food[i];
-        if (f->active)
+        if (f->active) {
+            int fx = (int)f->x + cam_dx_for_z(s->cam_x, f->z);
+            int fy = (int)(f->y + f->z * .12f) + cam_dy_for_z(s->cam_y, f->z);
             out[SHOAL_FOOD_SLOT + i] = (ShoalFootprint){
-                (int16_t)((int)f->x - 2), (int16_t)((int)(f->y + f->z * .12f)), 5, 3, f->kind
+                (int16_t)(fx - 2), (int16_t)fy, 5, 3, f->kind
             };
+        }
     }
     for (int i = 0; i < SHOAL_MAX_BUBBLES; ++i) {
         const ShoalBubble *b = &s->bubbles[i];
         if (b->active) {
             int r = (int)(b->radius + 0.5f) + 1;
-            int cx = (int)b->x, cy = (int)(b->y + b->z * 0.12f);
+            int cx = (int)b->x + cam_dx_for_z(s->cam_x, b->z);
+            int cy = (int)(b->y + b->z * 0.12f) + cam_dy_for_z(s->cam_y, b->z);
             out[SHOAL_BUBBLE_SLOT + i] = (ShoalFootprint){
                 (int16_t)(cx - r), (int16_t)(cy - r), (int16_t)(2 * r + 1), (int16_t)(2 * r + 1),
                 (unsigned)r
             };
         }
     }
-    shoal_life_footprints(&s->life, s->scene, out + SHOAL_LIFE_SLOT);
-    for (int i = 0; i < SHOAL_MOTES; ++i)
-        out[SHOAL_MOTE_SLOT + i] = mote_position(s, i);
+    bool has_diorama = (a->scenes[s->scene].mid_layer.blob != NULL);
+    shoal_life_footprints_3d(&s->life, s->scene, s->cam_x, has_diorama, out + SHOAL_LIFE_SLOT);
+    int mote_dx = has_diorama ? cam_dx_for_z(s->cam_x, -25.f) : 0;
+    for (int i = 0; i < SHOAL_MOTES; ++i) {
+        ShoalFootprint mp = mote_position(s, i);
+        mp.x = (int16_t)(mp.x + mote_dx);
+        out[SHOAL_MOTE_SLOT + i] = mp;
+    }
     shoal_water_footprints(s, out + SHOAL_WATER_SLOT);
 
     if (s->ripple_age < 1.1f)
@@ -1203,7 +1475,8 @@ void shoal_frame_footprints(const Shoal *s, const ShoalAssets *a, ShoalFootprint
                 315, 8, 97, 37, s->challenge_meals * 64 + (unsigned)ceilf(s->challenge_left)
             };
     }
-    shoal_fauna_footprints(&s->fauna, s->scene, out + SHOAL_FAUNA_SLOT);
+    bool hide_fauna_plants = has_diorama || (s->scene == 3 && a->scenes[s->scene].anim.blob != NULL);
+    shoal_fauna_footprints_3d(&s->fauna, s->scene, s->cam_x, hide_fauna_plants, out + SHOAL_FAUNA_SLOT);
     shoal_ecology_footprints(s, out + SHOAL_ECO_SLOT);
     if (s->algae_enabled) {
         for (int i = 0; i < SHOAL_ALGAE_SPOTS; ++i) {

@@ -40,6 +40,13 @@ static const Anchor fern_roots[HABITATS] = {{246, 480}, {883, 445}, {951, 488}, 
 static const Anchor fan_perches[HABITATS] = {{668, 302}, {335, 326}, {554, 467}, {760, 412}};
 static const Anchor snail_ground[HABITATS] = {{816, 546}, {330, 488}, {605, 557}, {468, 548}};
 
+static const int8_t fauna_sine[64] = {
+    0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126,
+    127, 126, 125, 122, 117, 112, 106, 98, 90, 81, 71, 60, 49, 37, 25, 12,
+    0, -12, -25, -37, -49, -60, -71, -81, -90, -98, -106, -112, -117, -122, -125, -126,
+    -127, -126, -125, -122, -117, -112, -106, -98, -90, -81, -71, -60, -49, -37, -25, -12,
+};
+
 static unsigned habitat(int scene) { return scene >= 0 && scene < HABITATS ? (unsigned)scene : 0; }
 static unsigned pal_scene(unsigned sc) { return sc < 3 ? sc : 1; } // Reef uses crisp sunlit cyan palette
 static int imin(int a, int b) { return a < b ? a : b; }
@@ -72,10 +79,10 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
     float t = s->time, cycle = tau * t / 120.f;
     if (scene == 3) {
         // Coral Reef Marine Ecosystem:
-        // Left & right swaying Rose Bubble-Tip Sea Anemones (Clownfish home!)
-        pose(&out[SHOAL_FAUNA_FERN], M_ANEMONE, t * 2.4f, 272.f, 434.f, 88.f, 82.f, false, false);
-        pose(&out[SHOAL_FAUNA_BAMBOO], M_ANEMONE, t * 2.2f + 2.5f, 742.f, 418.f, 94.f, 88.f, true, false);
-        // Majestic flapping Green Sea Turtle gliding gracefully over the sunlit coral canyon!
+        // Left & right Rose Bubble-Tip Sea Anemones: lock smooth open frame & apply 30fps liquid wave sway (zero 2.4fps stutter!)
+        pose(&out[SHOAL_FAUNA_FERN], M_ANEMONE, 0.f, 272.f, 434.f, 88.f, 82.f, false, false);
+        pose(&out[SHOAL_FAUNA_BAMBOO], M_ANEMONE, 0.f, 742.f, 418.f, 94.f, 88.f, true, false);
+        // Majestic flapping Green Sea Turtle gliding smoothly over the sunlit coral canyon!
         float tp = cycle * 2.2f + s->turtle_phase;
         float tx = 512.f + 330.f * sinf(tp);
         float thead = cosf(tp);
@@ -88,11 +95,11 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
         }
         float ty = 158.f + 44.f * tnear + 16.f * sinf(2.f * tp) + 52.f * dive;
         float tsc = 0.72f + 0.28f * tnear - 0.14f * dive;
-        pose(&out[SHOAL_FAUNA_TURTLE], M_SEA_TURTLE, t * 3.6f + 2.5f * dive, tx, ty,
+        pose(&out[SHOAL_FAUNA_TURTLE], M_SEA_TURTLE, t * 6.4f + 2.5f * dive, tx, ty,
              132.f * tsc, 82.f * tsc, thead < 0, tnear < 0.42f);
-        // Luminous pulsing Moon Jellyfish drifting serenely through the turquoise column!
+        // Luminous pulsing Moon Jellyfish drifting serenely with continuous flowing tentacles!
         float j2 = cycle * 1.6f + 1.4f;
-        pose(&out[SHOAL_FAUNA_TRUMPET], M_JELLYFISH, t * 3.5f + 1.5f,
+        pose(&out[SHOAL_FAUNA_TRUMPET], M_JELLYFISH, t * 5.0f + 1.5f,
              535.f + 150.f * cosf(j2), 165.f + 42.f * sinf(j2 * 1.4f),
              50.f, 84.f, true, true);
         // Rare Coral Reef visitor: gliding Blue-Spotted Ribbontail Stingray!
@@ -105,18 +112,18 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
         float sx = -95.f + u * (WIDTH + 190.f);
         if (s->shark_direction < 0) sx = WIDTH - sx;
         float sy = 275.f + 52.f * approach + 8.f * sinf(s->shark_age * 1.9f);
-        pose(&out[SHOAL_FAUNA_SHARK], M_STINGRAY, s->shark_age * 6.5f, sx, sy, sz, sz * 0.62f,
+        pose(&out[SHOAL_FAUNA_SHARK], M_STINGRAY, s->shark_age * 7.2f, sx, sy, sz, sz * 0.62f,
              s->shark_direction < 0, true);
         return;
     }
 
     Anchor a = fern_roots[scene];
     int fh = scene == 0 ? 76 : scene == 1 ? 63 : 57;
-    pose(&out[SHOAL_FAUNA_FERN], M_FERN, t * 2.1f, (float)a.x, (float)(a.y - fh / 2), fh * .82f, (float)fh, scene == 2, false);
+    pose(&out[SHOAL_FAUNA_FERN], M_FERN, 0.f, (float)a.x, (float)(a.y - fh / 2), fh * .82f, (float)fh, scene == 2, false);
 
     a = fan_perches[scene];
     float walk = sinf(cycle * 3 + (float)scene);
-    pose(&out[SHOAL_FAUNA_BAMBOO], M_BAMBOO, t * 3.8f, a.x + walk * 11, a.y + walk * 1.7f - 13,
+    pose(&out[SHOAL_FAUNA_BAMBOO], M_BAMBOO, t * 5.2f, a.x + walk * 11, a.y + walk * 1.7f - 13,
          59, 28, scene == 1, false);
 
     a = snail_ground[scene];
@@ -126,7 +133,7 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
         float pause_w = fabsf(cosf(cycle * 2.4f + s->turtle_phase));
         float cx = (scene == 1 ? 560.f : 735.f) + 58.f * scuttle;
         float cy = (scene == 1 ? 526.f : 536.f) + 5.f * sinf(cycle * 4.8f);
-        pose(&out[SHOAL_FAUNA_TRUMPET], M_CRAB, t * (pause_w > 0.25f ? 5.2f : 1.4f),
+        pose(&out[SHOAL_FAUNA_TRUMPET], M_CRAB, t * (pause_w > 0.25f ? 6.4f : 1.8f),
              cx, cy, 48.f, 33.f, cosf(cycle * 2.4f + s->turtle_phase) < 0, false);
     } else {
         float crawl = sinf(cycle + s->turtle_phase);
@@ -139,7 +146,6 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
     float near = .5f + .5f * cosf(path - .66f);
     float x = 512 + 342 * along;
     float y = 322 + 66 * near + 19 * sinf(2 * path + .48f);
-    // Gentle surfacing arc every ~60s when calm
     float breath_wave = sinf(cycle * 2.f - 0.8f);
     if (breath_wave > 0.72f && s->dive_age < 0) {
         float lift = (breath_wave - 0.72f) / 0.28f;
@@ -158,7 +164,7 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
     y += 42 * dive;
     float scale = .79f + .32f * near - .17f * dive;
     float width = (65 + 42 * side) * scale, height = (55 - 3 * side) * scale;
-    pose(&out[SHOAL_FAUNA_TURTLE], view, t * 5.3f + .8f * sinf(2 * cycle) + 3 * dive, x, y, width, height,
+    pose(&out[SHOAL_FAUNA_TURTLE], view, t * 7.0f + .8f * sinf(2 * cycle) + 3 * dive, x, y, width, height,
          heading < 0, near - .68f * dive < .50f);
 
     out[SHOAL_FAUNA_SHARK] = (ShoalFaunaPose){0};
@@ -245,18 +251,66 @@ static const ShoalFaunaPose *poses(const ShoalFauna *s, unsigned scene, ShoalFau
     return scratch;
 }
 
-void shoal_fauna_footprints(const ShoalFauna *s, int scene, ShoalFootprint *out)
+static int fauna_cam_dx(const ShoalFaunaPose *p, float cam_x)
+{
+    if (cam_x == 0.f)
+        return 0;
+    float z = (p->model == M_SHARK || p->model == M_STINGRAY) ? -105.f : (p->behind ? -55.f : 32.f);
+    return (int)roundf(-cam_x * (32.0f + z * 0.1067f));
+}
+
+static inline bool fauna_sways(uint8_t model)
+{
+    return model == M_ANEMONE || model == M_JELLYFISH;
+}
+
+static inline int fauna_row_sway(uint8_t model, int obj_idx, int row_y, int h, unsigned sway_step)
+{
+    if (!fauna_sways(model) || h <= 1)
+        return 0;
+    // Anemones & Ferns are rooted at bottom (free tips at top); Jellyfish bell at top (trailing tentacles at bottom)!
+    int free_px = (model == M_JELLYFISH) ? row_y : (h - 1 - row_y);
+    int frac = (free_px * free_px * 128) / (h * h); // 0..128 quadratic flex
+    int amp = (model == M_ANEMONE) ? 7 : 6;
+    unsigned ph = (sway_step + (unsigned)obj_idx * 19u + (unsigned)(row_y >> 2)) & 63u;
+    int w = (fauna_sine[ph] * 3 + fauna_sine[((ph * 2u) + 17u) & 63u]) >> 2; // -127..127 smooth harmonic!
+    return (w * amp * frac) >> 14; // Smooth ±7px fluid current wave!
+}
+
+void shoal_fauna_footprints_3d(const ShoalFauna *s, int scene, float cam_x, bool diorama_3d,
+                               ShoalFootprint *out)
 {
     ShoalFaunaPose scratch[SHOAL_FAUNA_OBJECTS];
-    const ShoalFaunaPose *visible = poses(s, habitat(scene), scratch);
+    unsigned sc = habitat(scene);
+    const ShoalFaunaPose *visible = poses(s, sc, scratch);
+    // Smooth 15Hz continuous liquid tentacle/frond sway (6x smoother than old 2.4fps stop-motion, low dirty cost!)
+    unsigned sway_step = (unsigned)(s->time * 15.0f);
     for (int i = 0; i < SHOAL_FAUNA_OBJECTS; ++i) {
+        if (diorama_3d && sc != 3 && i == SHOAL_FAUNA_FERN) {
+            out[i] = (ShoalFootprint){0};
+            continue;
+        }
+        // On Reef with SHAN real-video swaying corals, hide old pixel-art M_ANEMONE sprites!
+        if (diorama_3d && sc == 3 && (i == SHOAL_FAUNA_FERN || i == SHOAL_FAUNA_BAMBOO)) {
+            out[i] = (ShoalFootprint){0};
+            continue;
+        }
         const ShoalFaunaPose *p = &visible[i];
+        bool sways = p->w > 0 && fauna_sways(p->model);
+        int pad = sways ? 8 : 0;
         unsigned key = p->frame | ((unsigned)p->model << 4) | ((unsigned)p->flipped << 8) |
-                       ((unsigned)p->behind << 9) | (habitat(scene) << 10);
-        // Include subtle contact-shadow headroom below benthic fauna (bamboo shrimp, trumpet snail)
+                       ((unsigned)p->behind << 9) | (sc << 10) |
+                       (sways ? ((sway_step & 0x3fffu) << 14) : 0u);
         int extra_h = (i == SHOAL_FAUNA_BAMBOO || i == SHOAL_FAUNA_TRUMPET) ? 4 : 0;
-        out[i] = (ShoalFootprint){p->x, p->y, p->w, (int16_t)(p->h + extra_h), key};
+        int dx = p->w > 0 ? fauna_cam_dx(p, cam_x) : 0;
+        out[i] = (ShoalFootprint){(int16_t)(p->x + dx - pad), p->y, (int16_t)(p->w + 2 * pad),
+                                  (int16_t)(p->h + extra_h), key};
     }
+}
+
+void shoal_fauna_footprints(const ShoalFauna *s, int scene, ShoalFootprint *out)
+{
+    shoal_fauna_footprints_3d(s, scene, 0.f, false, out);
 }
 
 typedef struct { uint16_t *out; int stride, x, y, right, bottom; } FaunaClip;
@@ -294,11 +348,13 @@ typedef struct {
 static FaunaPalCache s_fauna_pal_cache[SHOAL_FAUNA_OBJECTS];
 
 static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned scene, const uint8_t *mask,
-                      const uint16_t *plate, const ShoalWaterOptics *opt,
-                      const ShoalLightingState *light, uint32_t tick60, const FaunaClip *c)
+                      const uint16_t *plate, int plate_w, int src_ox, const ShoalWaterOptics *opt,
+                      const ShoalLightingState *light, uint32_t tick60, unsigned sway_step, const FaunaClip *c)
 {
     (void)tick60;
-    int left = imax(0, imax(c->x, p->x)), right = imin(WIDTH, imin(c->right, p->x + p->w));
+    bool sways = fauna_sways(p->model);
+    int pad = sways ? 8 : 0;
+    int left = imax(0, imax(c->x, p->x - pad)), right = imin(WIDTH, imin(c->right, p->x + p->w + pad));
     int top = imax(0, imax(c->y, p->y)), bottom = imin(HEIGHT, imin(c->bottom, p->y + p->h));
     if (left >= right || top >= bottom) return;
     const FaunaModel *model = &fauna_models[p->model];
@@ -314,7 +370,7 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
             pc->g_gain != light->g_gain || pc->b_gain != light->b_gain ||
             pc->x != cx || pc->y != cy) {
             uint8_t env_rgb[3];
-            shoal_optics_sample_env(plate, cx, cy, env_rgb);
+            shoal_optics_sample_env_wide(plate, plate_w, src_ox, cx, cy, env_rgb);
             float z_est = p->model == M_SHARK ? -115.f : (p->behind ? -55.f : 42.f);
             if (p->model == M_JELLYFISH) {
                 ShoalLightingState glow_light = *light;
@@ -355,6 +411,8 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
     int dorsal_y = p->y + (p->h * 3) / 5;
     unsigned xstep = (((unsigned)frame->w << 16) + (unsigned)p->w - 1) / (unsigned)p->w;
     for (int y = top; y < bottom; ++y) {
+        int rshift = sways ? fauna_row_sway(p->model, obj_idx, y - p->y, p->h, sway_step) : 0;
+        int px0 = p->x + rshift;
         unsigned sy = (unsigned)((y - p->y) * frame->h / p->h);
         const uint8_t *mrow = mask ? mask + y * (WIDTH / 8) : NULL;
         uint16_t *dest = c->out + (y - c->y) * c->stride;
@@ -366,10 +424,10 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
             r += n + ((tag & 128) ? 0 : (n + 1) / 2);
             int l = (start * p->w + frame->w - 1) / frame->w;
             int h = ((start + n) * p->w + frame->w - 1) / frame->w;
-            int lo = imax(left, p->x + (p->flipped ? p->w - h : l));
-            int hi = imin(right, p->x + (p->flipped ? p->w - l : h));
+            int lo = imax(left, px0 + (p->flipped ? p->w - h : l));
+            int hi = imin(right, px0 + (p->flipped ? p->w - l : h));
             if (lo >= hi) continue;
-            int sx = p->flipped ? p->w - 1 - (lo - p->x) : lo - p->x;
+            int sx = p->flipped ? p->w - 1 - (lo - px0) : lo - px0;
             int pos = sx * (int)xstep;
             int step = p->flipped ? -(int)xstep : (int)xstep;
             for (int x = lo; x < hi; ++x, pos += step) {
@@ -384,24 +442,72 @@ static SHOAL_IRAM void draw_pose(int obj_idx, const ShoalFaunaPose *p, unsigned 
                     static const uint8_t vis_lut[5] = {15, 11, 7, 3, 0};
                     vis = vis_lut[cov];
                 }
-                int q = imax(0, imin(n - 1, (pos >> 16) - start));
+                int q_rel = (pos >> 16) - start;
+                int q = imax(0, imin(n - 1, q_rel));
                 unsigned a = tag & 128 ? 15u : (alpha[q / 2] >> ((q & 1) * 4)) & 15u;
+                uint16_t col = colors[idx[q]];
+                // Sub-pixel horizontal linear interpolation removes chunky upscaled pixels on Anemones/Turtles/Jellyfish!
+                unsigned frac = (unsigned)((pos >> 12) & 15);
+                if (frac && q + 1 < n && q_rel >= 0) {
+                    uint16_t col1 = colors[idx[q + 1]];
+                    if (col1 != col)
+                        col = shoal_blend565(col1, col, frac);
+                    if (!(tag & 128)) {
+                        unsigned a1 = (alpha[(q + 1) / 2] >> (((q + 1) & 1) * 4)) & 15u;
+                        a = (a * (16u - frac) + a1 * frac + 8u) >> 4;
+                    }
+                }
                 if (vis < 15u) {
                     a = ((a * vis + 8u) * 17u) >> 8;
                     if (!a) continue;
                 }
-                uint16_t col = colors[idx[q]];
                 if (caustic_amp > 0 && y < dorsal_y) {
-                    int cv = (int)shoal_optics_caustic_at(x & ~1, y, fauna_tick, opt->current_vx);
-                    if (cv > 120) {
-                        int gain = 128 + (((cv - 120) * caustic_amp) >> 8);
-                        if (gain > 158) gain = 158;
-                        col = shoal_expose565(col, gain);
+                    int cv = (int)shoal_optics_caustic_at(x, y, fauna_tick, opt->current_vx);
+                    if (cv > 122) {
+                        int gain = 128 + (((cv - 122) * caustic_amp) >> 8);
+                        if (gain > 152) gain = 152;
+                        col = shoal_expose565_dither(col, gain, x, y);
                     }
                 }
                 uint16_t *pixel = dest + x - c->x;
+                if (a < 14u)
+                    col = shoal_blend565(*pixel, col, a <= 7u ? 3u : 1u);
                 *pixel = shoal_blend565(col, *pixel, a);
             }
+        }
+    }
+}
+
+void shoal_fauna_draw_3d(const ShoalFauna *s, int scene, const uint8_t *mask,
+                         const uint16_t *plate, int plate_w, int src_ox,
+                         const ShoalWaterOptics *opt, const ShoalLightingState *light,
+                         uint32_t tick60, float cam_x, bool diorama_3d,
+                         uint16_t *pixels, int stride, int x, int y, int w, int h, bool behind)
+{
+    if (w <= 0 || h <= 0 || y + h < 100) return;
+    unsigned sc = habitat(scene);
+    ShoalFaunaPose scratch[SHOAL_FAUNA_OBJECTS];
+    const ShoalFaunaPose *visible = poses(s, sc, scratch);
+    unsigned sway_step = (unsigned)(s->time * 15.0f);
+    FaunaClip c = {pixels, stride, x, y, x + w, y + h};
+    if (behind) {
+        ShoalFaunaPose sp = visible[SHOAL_FAUNA_SHARK];
+        if (sp.w > 0) {
+            sp.x = (int16_t)(sp.x + fauna_cam_dx(&sp, cam_x));
+            draw_pose(SHOAL_FAUNA_SHARK, &sp, sc, mask, plate, plate_w, src_ox, opt, light, tick60, sway_step, &c);
+        }
+    }
+    for (int i = 0; i < SHOAL_FAUNA_SHARK; ++i) {
+        if (diorama_3d && sc != 3 && i == SHOAL_FAUNA_FERN)
+            continue;
+        if (diorama_3d && sc == 3 && (i == SHOAL_FAUNA_FERN || i == SHOAL_FAUNA_BAMBOO))
+            continue;
+        if (visible[i].behind == behind && visible[i].w > 0) {
+            ShoalFaunaPose sp = visible[i];
+            sp.x = (int16_t)(sp.x + fauna_cam_dx(&sp, cam_x));
+            if (!behind && (i == SHOAL_FAUNA_BAMBOO || i == SHOAL_FAUNA_TRUMPET))
+                draw_contact_shadow(&sp, &c);
+            draw_pose(i, &sp, sc, behind ? mask : NULL, plate, plate_w, src_ox, opt, light, tick60, sway_step, &c);
         }
     }
 }
@@ -411,19 +517,8 @@ void shoal_fauna_draw_lit(const ShoalFauna *s, int scene, const uint8_t *mask,
                           const ShoalLightingState *light, uint32_t tick60,
                           uint16_t *pixels, int stride, int x, int y, int w, int h, bool behind)
 {
-    if (w <= 0 || h <= 0 || y + h < 100) return;
-    unsigned sc = habitat(scene);
-    ShoalFaunaPose scratch[SHOAL_FAUNA_OBJECTS];
-    const ShoalFaunaPose *visible = poses(s, sc, scratch);
-    FaunaClip c = {pixels, stride, x, y, x + w, y + h};
-    if (behind) draw_pose(SHOAL_FAUNA_SHARK, &visible[SHOAL_FAUNA_SHARK], sc, mask, plate, opt, light, tick60, &c);
-    for (int i = 0; i < SHOAL_FAUNA_SHARK; ++i) {
-        if (visible[i].behind == behind) {
-            if (!behind && (i == SHOAL_FAUNA_BAMBOO || i == SHOAL_FAUNA_TRUMPET))
-                draw_contact_shadow(&visible[i], &c);
-            draw_pose(i, &visible[i], sc, behind ? mask : NULL, plate, opt, light, tick60, &c);
-        }
-    }
+    shoal_fauna_draw_3d(s, scene, mask, plate, 1024, 0, opt, light, tick60, 0.f, false,
+                        pixels, stride, x, y, w, h, behind);
 }
 
 void shoal_fauna_draw(const ShoalFauna *s, int scene, const uint8_t *mask, uint16_t *pixels,

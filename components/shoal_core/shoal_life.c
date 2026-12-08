@@ -33,7 +33,7 @@ typedef struct {
 enum { HABITATS = 4 };
 static const float pi = 3.14159265f;
 
-// These paths follow the wood, stone, leaf and reef contours of the four plates.
+// These paths follow the wood, stone, leaf and reef contours of the four rich habitats.
 static const Point snail_paths[HABITATS][SHOAL_SNAILS][4] = {
     {{{591,265},{653,287},{702,298},{753,292}},{{392,550},{456,547},{522,552},{573,557}}},
     {{{218,270},{276,278},{324,292},{381,309}},{{614,525},{675,531},{728,536},{792,543}}},
@@ -224,7 +224,11 @@ static SHOAL_IRAM void sprite(const LifeClip *clip, const LifeSprite *s, const u
                 int py = top + y + (slope ? (x - left - s->w / 2) * slope / 256 : 0);
                 if (x < clip->left || x >= clip->right || py < clip->top || py >= clip->bottom) continue;
                 uint16_t *dst = clip->pixels + (py - clip->top) * clip->stride + x - clip->left;
-                *dst = shoal_blend565(palette[run[0]], *dst, run[1]);
+                uint16_t col = palette[run[0]];
+                unsigned a = run[1];
+                if (a < 14u)
+                    col = shoal_blend565(*dst, col, a <= 7u ? 3u : 1u);
+                *dst = shoal_blend565(col, *dst, a);
             }
         }
     }
@@ -335,16 +339,36 @@ static ShoalFootprint footprint(const LifePose *p, unsigned scene)
                             (int16_t)(bottom - top), key};
 }
 
-void shoal_life_footprints(const ShoalLife *life, int scene, ShoalFootprint out[SHOAL_LIFE_OBJECTS])
+static int life_cam_dx(float cam_x, int i)
+{
+    if (cam_x == 0.f)
+        return 0;
+    float z = (i == SHOAL_LIFE_OBJECTS - 1) ? 90.f : (i < 2 ? -25.f : 38.f);
+    return (int)roundf(-cam_x * (32.0f + z * 0.1067f));
+}
+
+void shoal_life_footprints_3d(const ShoalLife *life, int scene, float cam_x, bool diorama_3d,
+                              ShoalFootprint out[SHOAL_LIFE_OBJECTS])
 {
     scene = habitat(scene);
     for (int i = 0; i < SHOAL_LIFE_OBJECTS; ++i) {
-        LifePose p;
-        if (life_pose(life, scene, i, NULL, &p))
-            out[i] = footprint(&p, (unsigned)scene);
-        else
+        if (diorama_3d && (i < 2 || i == SHOAL_LIFE_OBJECTS - 1)) {
             out[i] = (ShoalFootprint){0};
+            continue;
+        }
+        LifePose p;
+        if (life_pose(life, scene, i, NULL, &p)) {
+            p.left += life_cam_dx(cam_x, i);
+            out[i] = footprint(&p, (unsigned)scene);
+        } else {
+            out[i] = (ShoalFootprint){0};
+        }
     }
+}
+
+void shoal_life_footprints(const ShoalLife *life, int scene, ShoalFootprint out[SHOAL_LIFE_OBJECTS])
+{
+    shoal_life_footprints_3d(life, scene, 0.f, false, out);
 }
 
 typedef struct {
@@ -357,16 +381,23 @@ typedef struct {
 } LifePalCache;
 static LifePalCache s_life_pal_cache[SHOAL_LIFE_OBJECTS];
 
-void shoal_life_draw_lit(const ShoalLife *life, int scene, const uint16_t *plate,
-                         const ShoalWaterOptics *opt, const ShoalLightingState *light,
-                         uint16_t *pixels, int stride, int x, int y, int w, int h, bool front)
+void shoal_life_draw_3d(const ShoalLife *life, int scene, const uint16_t *plate,
+                        int plate_w, int src_ox,
+                        const ShoalWaterOptics *opt, const ShoalLightingState *light,
+                        float cam_x, bool diorama_3d,
+                        uint16_t *pixels, int stride, int x, int y, int w, int h, bool front)
 {
     if (w <= 0 || h <= 0 || y + h < 180) return;
+    if (diorama_3d && front) return; // Foreground grass tuft hidden on photorealistic 3D glass tanks
     scene = habitat(scene);
     LifeClip clip = {pixels, stride, x, y, x + w, y + h};
     for (int i = front ? SHOAL_LIFE_OBJECTS - 1 : 0; i < SHOAL_LIFE_OBJECTS - !front; ++i) {
+        if (diorama_3d && (i < 2 || i == SHOAL_LIFE_OBJECTS - 1)) continue;
         LifePose p;
-        if (!life_pose(life, scene, i, &clip, &p)) continue;
+        int dx = life_cam_dx(cam_x, i);
+        LifeClip shifted_clip = {pixels, stride, x - dx, y, x + w - dx, y + h};
+        if (!life_pose(life, scene, i, &shifted_clip, &p)) continue;
+        p.left += dx;
         if (p.shadow_radius)
             contact_shadow(&clip, p.left + p.sprite->w / 2, p.shadow_y, p.shadow_radius);
         const uint16_t *pal = p.palette;
@@ -378,7 +409,7 @@ void shoal_life_draw_lit(const ShoalLife *life, int scene, const uint16_t *plate
                 pc->g_gain != light->g_gain || pc->b_gain != light->b_gain ||
                 pc->cx != cx || pc->cy != cy) {
                 uint8_t env_rgb[3];
-                shoal_optics_sample_env(plate, cx, cy, env_rgb);
+                shoal_optics_sample_env_wide(plate, plate_w, src_ox, cx, cy, env_rgb);
                 ShoalWaterOptics soft_opt = *opt;
                 soft_opt.ambient[0] = (uint8_t)((255 + (int)opt->ambient[0]) >> 1);
                 soft_opt.ambient[1] = (uint8_t)((255 + (int)opt->ambient[1]) >> 1);
@@ -401,6 +432,13 @@ void shoal_life_draw_lit(const ShoalLife *life, int scene, const uint16_t *plate
         }
         sprite(&clip, p.sprite, pal, p.left, p.top, p.facing, p.bend, p.slope);
     }
+}
+
+void shoal_life_draw_lit(const ShoalLife *life, int scene, const uint16_t *plate,
+                         const ShoalWaterOptics *opt, const ShoalLightingState *light,
+                         uint16_t *pixels, int stride, int x, int y, int w, int h, bool front)
+{
+    shoal_life_draw_3d(life, scene, plate, 1024, 0, opt, light, 0.f, false, pixels, stride, x, y, w, h, front);
 }
 
 void shoal_life_draw_layer(const ShoalLife *life, int scene, uint16_t *pixels,

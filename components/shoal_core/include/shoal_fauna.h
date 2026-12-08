@@ -32,4 +32,11 @@ void shoal_fauna_draw_lit(const ShoalFauna *fauna, int scene, const uint8_t *for
                           const uint16_t *plate, const ShoalWaterOptics *opt,
                           const ShoalLightingState *light, uint32_t tick60,
                           uint16_t *pixels, int stride, int x, int y, int w, int h, bool behind);
+void shoal_fauna_draw_3d(const ShoalFauna *fauna, int scene, const uint8_t *foreground_mask,
+                         const uint16_t *plate, int plate_w, int src_ox,
+                         const ShoalWaterOptics *opt, const ShoalLightingState *light,
+                         uint32_t tick60, float cam_x, bool diorama_3d,
+                         uint16_t *pixels, int stride, int x, int y, int w, int h, bool behind);
 void shoal_fauna_footprints(const ShoalFauna *fauna, int scene, ShoalFootprint *out);
+void shoal_fauna_footprints_3d(const ShoalFauna *fauna, int scene, float cam_x, bool diorama_3d,
+                               ShoalFootprint *out);

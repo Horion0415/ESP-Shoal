@@ -144,6 +144,111 @@ bool shoal_species_valid(const uint8_t *bytes, size_t size)
     return shoal_pack_parse_shl5(bytes, size, NULL);
 }
 
+bool shoal_pack_parse_shly(const uint8_t *blob, size_t size, ShoalLayer *out)
+{
+    if (!blob || size < 20 || memcmp(blob, "SHLY", 4) != 0)
+        return false;
+    uint16_t w = le16(blob + 4);
+    uint16_t h = le16(blob + 6);
+    int16_t z_plane = le16s(blob + 8);
+    uint32_t data_bytes = le32(blob + 12);
+    if (w < SHOAL_WIDTH || w > 1408 || h != SHOAL_HEIGHT)
+        return false;
+    size_t table_off = 16u;
+    size_t stream_off = table_off + (size_t)(h + 1) * 4u;
+    if (size != stream_off + (size_t)data_bytes)
+        return false;
+    const uint8_t *tbl = blob + table_off;
+    if (le32(tbl) != 0 || le32(tbl + (size_t)h * 4u) != data_bytes)
+        return false;
+    for (int y = 0; y < h; ++y) {
+        uint32_t o0 = le32(tbl + (size_t)y * 4u);
+        uint32_t o1 = le32(tbl + (size_t)(y + 1) * 4u);
+        if (o0 > o1 || o1 > data_bytes)
+            return false;
+    }
+    if (out) {
+        out->blob = blob;
+        out->blob_size = size;
+        out->row_offsets = (const uint32_t *)(blob + table_off);
+        out->stream = blob + stream_off;
+        out->width = w;
+        out->height = h;
+        out->z_plane = z_plane;
+        memset(out->tile_mask, 0, sizeof(out->tile_mask));
+        // Build 18x10 coarse 64x60 tile occupancy bitmask (24 bytes in SRAM -> 3ns empty-clip skip!)
+        for (int y = 0; y < h; ++y) {
+            uint32_t o0 = out->row_offsets[y], o1 = out->row_offsets[y + 1];
+            if (o0 == o1) continue;
+            int ty = y / 60;
+            const uint8_t *p = out->stream + o0;
+            const uint8_t *end = out->stream + o1;
+            while (p + 4 <= end) {
+                int sx0 = (int)le16(p);
+                uint16_t tag = le16(p + 2);
+                p += 4;
+                int cnt = (int)(tag & 0x3FFFu);
+                bool opaque = (tag & 0x8000u) != 0;
+                p += (size_t)cnt * 2u + (opaque ? 0u : (size_t)((cnt + 1) >> 1));
+                int tx0 = sx0 >> 6;
+                int tx1 = (sx0 + cnt - 1) >> 6;
+                if (tx0 < 0) tx0 = 0;
+                if (tx1 > 17) tx1 = 17;
+                for (int tx = tx0; tx <= tx1; ++tx) {
+                    int bit = ty * 18 + tx;
+                    out->tile_mask[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool shoal_pack_parse_shan(const uint8_t *blob, size_t size, ShoalAnim *out)
+{
+    if (!blob || size < 16 || memcmp(blob, "SHAN", 4) != 0)
+        return false;
+    uint8_t pcount = blob[4];
+    uint8_t fps_hz = blob[5];
+    uint32_t total = le32(blob + 8);
+    if (pcount < 1 || pcount > SHOAL_MAX_ANIM_PATCHES || fps_hz < 1 || fps_hz > 60 || total != size)
+        return false;
+    size_t tbl_end = 16u + (size_t)pcount * 20u;
+    if (size < tbl_end)
+        return false;
+
+    ShoalAnim tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.blob = blob;
+    tmp.blob_size = size;
+    tmp.patch_count = pcount;
+    tmp.fps_hz = fps_hz;
+
+    for (uint8_t i = 0; i < pcount; ++i) {
+        const uint8_t *e = blob + 16u + (size_t)i * 20u;
+        int16_t x = le16s(e + 0), y = le16s(e + 2), w = le16s(e + 4), h = le16s(e + 6);
+        uint16_t fcnt = le16(e + 8);
+        uint16_t flags = le16(e + 10);
+        uint32_t pal_off = le32(e + 12);
+        uint32_t data_off = le32(e + 16);
+        if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > SHOAL_WIDTH || y + h > SHOAL_HEIGHT ||
+            fcnt < 2 || fcnt > 64)
+            return false;
+        size_t px_bytes = (size_t)fcnt * (size_t)w * (size_t)h;
+        if (pal_off < tbl_end || pal_off + 512u > size || data_off < tbl_end || data_off + px_bytes > size)
+            return false;
+        tmp.patches[i] = (ShoalAnimPatch){
+            .x = x, .y = y, .w = w, .h = h,
+            .frame_count = fcnt, .flags = flags,
+            .palette = (const uint16_t *)(blob + pal_off),
+            .frames = blob + data_off,
+        };
+    }
+    if (out)
+        *out = tmp;
+    return true;
+}
+
 bool shoal_pack_parse_habitat(const uint8_t *blob, size_t size, ShoalHabitatSpec *out)
 {
     if (!blob || size < 178 || memcmp(blob, "SHH2", 4) != 0)
@@ -213,6 +318,19 @@ static void free_scene_buffers(ShoalPack *pack, int scene)
         pack->free_fn((void *)b->depth_map);
         b->depth_map = NULL;
     }
+    if (b->mid_layer.blob) {
+        pack->free_fn((void *)b->mid_layer.blob);
+        memset(&b->mid_layer, 0, sizeof(b->mid_layer));
+    }
+    if (b->fore_layer.blob) {
+        pack->free_fn((void *)b->fore_layer.blob);
+        memset(&b->fore_layer, 0, sizeof(b->fore_layer));
+    }
+    if (b->anim.blob) {
+        pack->free_fn((void *)b->anim.blob);
+        memset(&b->anim, 0, sizeof(b->anim));
+    }
+    b->plate_w = 0;
     b->lit_pixels = NULL;
 }
 
@@ -256,10 +374,11 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
     if (scene < 0 || scene >= pack->habitat_count)
         return false;
     ShoalBackdrop *b = &pack->assets.scenes[scene];
-    if (b->pixels && (b->depth_map || b->mask))
+    if (b->pixels && (b->mid_layer.blob || b->depth_map || b->mask))
         return true;
 
-    const size_t plate_bytes = (size_t)SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(uint16_t);
+    const size_t plate_std = (size_t)SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(uint16_t);
+    const size_t plate_max = 1408u * SHOAL_HEIGHT * sizeof(uint16_t);
     const size_t depth_bytes = (size_t)SHOAL_WIDTH * SHOAL_HEIGHT;
     const size_t mask_bytes = (size_t)SHOAL_WIDTH * SHOAL_HEIGHT / 8;
     char path[256];
@@ -274,24 +393,63 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
     }
 
     snprintf(path, sizeof(path), "%s/%s/plate.rgb565", pack->root_dir, pack->habitats[scene].dir);
-    b->pixels = read_file_alloc(path, plate_bytes, plate_bytes, pack->alloc_fn, pack->free_fn, true, NULL);
-    if (!b->pixels)
+    size_t plate_sz = 0;
+    b->pixels = read_file_alloc(path, 0, plate_max, pack->alloc_fn, pack->free_fn, true, &plate_sz);
+    if (!b->pixels || plate_sz < plate_std || (plate_sz % ((size_t)SHOAL_HEIGHT * 2u)) != 0) {
+        free_scene_buffers(pack, scene);
         return false;
+    }
+    b->plate_w = (uint16_t)(plate_sz / ((size_t)SHOAL_HEIGHT * 2u));
 
-    snprintf(path, sizeof(path), "%s/%s/depth.bin", pack->root_dir, pack->habitats[scene].dir);
-    b->depth_map = read_file_alloc(path, depth_bytes, depth_bytes, pack->alloc_fn, pack->free_fn, true, NULL);
-    if (b->depth_map) {
-        build_occ_tiles(b->depth_map, pack->occ_tiles[scene]);
-        b->occ_tiles = pack->occ_tiles[scene];
+    // Load true 3D wide-plate diorama RLE layers only for wide (>1024) diorama plates;
+    // standard 1024x600 rich scenes use soft depth.bin + 160-byte coarse occ_tiles!
+    if (b->plate_w > SHOAL_WIDTH) {
+        snprintf(path, sizeof(path), "%s/%s/mid.lay", pack->root_dir, pack->habitats[scene].dir);
+        size_t mid_sz = 0;
+        uint8_t *mid_buf = read_file_alloc(path, 0, 2 * 1024 * 1024, pack->alloc_fn, pack->free_fn, true, &mid_sz);
+        if (mid_buf) {
+            if (!shoal_pack_parse_shly(mid_buf, mid_sz, &b->mid_layer))
+                pack->free_fn(mid_buf);
+        }
+
+        snprintf(path, sizeof(path), "%s/%s/fore.lay", pack->root_dir, pack->habitats[scene].dir);
+        size_t fore_sz = 0;
+        uint8_t *fore_buf = read_file_alloc(path, 0, 2 * 1024 * 1024, pack->alloc_fn, pack->free_fn, true, &fore_sz);
+        if (fore_buf) {
+            if (!shoal_pack_parse_shly(fore_buf, fore_sz, &b->fore_layer))
+                pack->free_fn(fore_buf);
+        }
+    }
+
+    // Legacy depth.bin is only loaded if 3D SHLY layers are absent (saves 600KB PSRAM!).
+    if (!b->mid_layer.blob) {
+        snprintf(path, sizeof(path), "%s/%s/depth.bin", pack->root_dir, pack->habitats[scene].dir);
+        b->depth_map = read_file_alloc(path, depth_bytes, depth_bytes, pack->alloc_fn, pack->free_fn, true, NULL);
+        if (b->depth_map) {
+            build_occ_tiles(b->depth_map, pack->occ_tiles[scene]);
+            b->occ_tiles = pack->occ_tiles[scene];
+        } else {
+            b->occ_tiles = NULL;
+        }
     } else {
+        b->depth_map = NULL;
         b->occ_tiles = NULL;
     }
 
     snprintf(path, sizeof(path), "%s/%s/mask.bin", pack->root_dir, pack->habitats[scene].dir);
     b->mask = read_file_alloc(path, mask_bytes, mask_bytes, pack->alloc_fn, pack->free_fn, true, NULL);
-    if (!b->depth_map && !b->mask) {
+    if (!b->mid_layer.blob && !b->depth_map && !b->mask) {
         free_scene_buffers(pack, scene);
         return false;
+    }
+
+    // Load optional SHAN real-video cinemagraph looping patches (water surface, swaying corals/plants, caustics!)
+    snprintf(path, sizeof(path), "%s/%s/anim.shn", pack->root_dir, pack->habitats[scene].dir);
+    size_t anim_sz = 0;
+    uint8_t *anim_buf = read_file_alloc(path, 0, 3 * 1024 * 1024, pack->alloc_fn, pack->free_fn, true, &anim_sz);
+    if (anim_buf) {
+        if (!shoal_pack_parse_shan(anim_buf, anim_sz, &b->anim))
+            pack->free_fn(anim_buf);
     }
     return true;
 }
@@ -529,8 +687,19 @@ bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_pe
     if (sc < 0 || sc >= SHOAL_MAX_SCENES || !pack->assets.scenes[sc].pixels)
         return false;
 
+    const ShoalBackdrop *bg = &pack->assets.scenes[sc];
+    int pw = bg->plate_w >= SHOAL_WIDTH ? (int)bg->plate_w : SHOAL_WIDTH;
+    int max_ox = pw - SHOAL_WIDTH;
+    int far_ox = 0;
+    if (max_ox > 0) {
+        int half = max_ox / 2;
+        far_ox = half + (int)(world->cam_x * 16.0f + (world->cam_x >= 0.f ? 0.5f : -0.5f));
+        if (far_ox < 0) far_ox = 0;
+        if (far_ox > max_ox) far_ox = max_ox;
+    }
+
     const ShoalWaterOptics *optics =
-        pack->assets.scenes[sc].spec ? &pack->assets.scenes[sc].spec->optics : shoal_optics_preset(sc);
+        bg->spec ? &bg->spec->optics : shoal_optics_preset(sc);
     ShoalLightingState target = shoal_optics_lighting(optics, world->light_mode, world->day_phase);
 
     bool neutral = (target.r_gain == 128 && target.g_gain == 128 && target.b_gain == 128 &&
@@ -540,27 +709,31 @@ bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_pe
         pack->assets.scenes[sc].lit_pixels = NULL;
         pack->lit_valid = true;
         pack->lit_scene = sc;
+        pack->lit_cam_ox = far_ox;
         pack->lit_state = target;
         return had;
     }
 
-    bool changed = !pack->lit_valid || pack->lit_scene != sc ||
+    bool cam_moved = (far_ox != pack->lit_cam_ox);
+    bool changed = !pack->lit_valid || pack->lit_scene != sc || cam_moved ||
                    abs((int)target.r_gain - (int)pack->lit_state.r_gain) >= 2 ||
                    abs((int)target.g_gain - (int)pack->lit_state.g_gain) >= 2 ||
                    abs((int)target.b_gain - (int)pack->lit_state.b_gain) >= 2 ||
                    abs((int)target.night_factor - (int)pack->lit_state.night_factor) >= 4;
     if (changed) {
         pack->lit_scene = sc;
+        pack->lit_cam_ox = far_ox;
         pack->lit_state = target;
         pack->lit_row_cursor = 0;
         pack->lit_valid = false;
     }
     if (!pack->lit_valid) {
-        int step = rows_per_call <= 0 ? SHOAL_HEIGHT : rows_per_call;
+        // When camera pans under non-day lighting, grade all 600 rows immediately so far stays locked!
+        int step = (rows_per_call <= 0 || cam_moved) ? SHOAL_HEIGHT : rows_per_call;
         int y0 = pack->lit_row_cursor;
         int y1 = y0 + step;
         if (y1 > SHOAL_HEIGHT) y1 = SHOAL_HEIGHT;
-        shoal_optics_grade_plate_rows(pack->assets.scenes[sc].pixels, pack->lit_buffer, y0, y1, &pack->lit_state);
+        shoal_optics_grade_plate_rows_wide(bg->pixels, pw, far_ox, pack->lit_buffer, y0, y1, &pack->lit_state);
         pack->lit_row_cursor = y1;
         if (y1 >= SHOAL_HEIGHT) {
             pack->lit_valid = true;

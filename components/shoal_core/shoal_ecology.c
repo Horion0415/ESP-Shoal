@@ -222,14 +222,29 @@ void shoal_ecology_target(const Shoal *w, unsigned i, float *dx, float *dy, floa
         depth = -22;
     } else if (!shoal_species_info(f->species)->bottom && w->scare_age < 3.5f &&
                fabsf(f->x - w->scare_x) < 235 && fabsf(f->y - w->scare_y) < 180) {
-        // A startled school heads for the nearer planted refuge, then emerges.
-        int x0, y0, x1, y1;
-        shoal_life_root(w->scene % 3, 0, &x0, &y0);
-        shoal_life_root(w->scene % 3, 1, &x1, &y1);
-        bool first = fabsf(f->x - x0) < fabsf(f->x - x1);
-        x = first ? x0 : x1;
-        y = (first ? y0 : y1) - 34;
-        depth = -48;
+        if (w->diorama_3d) {
+            // Dart straight behind the real photographed hardscape cover (driftwood arch, Seiryu stone, roots, coral)!
+            static const int16_t shelters[4][2][2] = {
+                {{365, 360}, {755, 350}}, // 0 WOOD: behind left/right mossy driftwood arch flanks
+                {{295, 295}, {535, 355}}, // 1 RIVER: behind tall Oyaishi & Fukuishi Seiryu stones
+                {{745, 315}, {235, 405}}, // 2 AMBER: deep inside spiderwood roots or sunken cave
+                {{255, 345}, {765, 335}}, // 3 REEF: behind left & right branching Acropora coral islands
+            };
+            int sc = w->scene >= 0 && w->scene < 4 ? w->scene : 0;
+            bool first = fabsf(f->x - shelters[sc][0][0]) < fabsf(f->x - shelters[sc][1][0]);
+            x = shelters[sc][first ? 0 : 1][0];
+            y = shelters[sc][first ? 0 : 1][1];
+            depth = -72.f;
+        } else {
+            // A startled school heads for the nearer planted refuge, then emerges.
+            int x0, y0, x1, y1;
+            shoal_life_root(w->scene % 3, 0, &x0, &y0);
+            shoal_life_root(w->scene % 3, 1, &x1, &y1);
+            bool first = fabsf(f->x - x0) < fabsf(f->x - x1);
+            x = first ? x0 : x1;
+            y = (first ? y0 : y1) - 34;
+            depth = -48;
+        }
     } else {
         return;
     }

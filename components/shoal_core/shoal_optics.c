@@ -14,16 +14,17 @@
 enum { CAUSTIC_SIZE = 128, CAUSTIC_MASK = 127, CAUSTIC_SEEDS = 14 };
 
 SHOAL_DRAM uint8_t shoal_caustic_lut[CAUSTIC_SIZE * CAUSTIC_SIZE];
+SHOAL_DRAM uint16_t shoal_persp_scale[168];
 static bool s_optics_ready;
 
 static const ShoalWaterOptics s_presets[4] = {
-    // 0: Planted Driftwood (emerald-warm nature aquarium)
+    // 0: Planted Driftwood (lush emerald-warm nature aquarium)
     {
         .ambient = {228, 246, 214},
         .fog = {24, 78, 56},
         .fog_strength = 135,
-        .caustic_power = 150,
-        .sun_power = 145,
+        .caustic_power = 155,
+        .sun_power = 148,
         .sun_dx = 12,
         .caustic_top = 460,
         .caustic_bot = 598,
@@ -52,8 +53,8 @@ static const ShoalWaterOptics s_presets[4] = {
         .ambient = {244, 184, 114},
         .fog = {64, 42, 16},
         .fog_strength = 185,
-        .caustic_power = 110,
-        .sun_power = 135,
+        .caustic_power = 115,
+        .sun_power = 138,
         .sun_dx = -6,
         .caustic_top = 385,
         .caustic_bot = 596,
@@ -64,7 +65,7 @@ static const ShoalWaterOptics s_presets[4] = {
     },
     // 3: Tropical Coral Reef (vibrant azure marine exhibit)
     {
-        .ambient = {210, 242, 255},
+        .ambient = {212, 242, 255},
         .fog = {16, 98, 146},
         .fog_strength = 148,
         .caustic_power = 225,
@@ -134,6 +135,11 @@ void shoal_optics_init(void)
             shoal_caustic_lut[y * CAUSTIC_SIZE + x] = (uint8_t)val;
         }
     }
+    // Precompute 3D perspective floor reciprocal scale (y = 432..599 -> far tight, near wide!)
+    for (int ry = 0; ry < 168; ++ry) {
+        float depth = 0.52f + ((float)ry / 167.0f) * 0.92f; // 0.52 (far sand) .. 1.44 (front glass sand)
+        shoal_persp_scale[ry] = (uint16_t)(256.0f / depth + 0.5f);
+    }
     s_optics_ready = true;
 }
 
@@ -191,7 +197,8 @@ ShoalLightingState shoal_optics_lighting(const ShoalWaterOptics *optics,
     return out;
 }
 
-void shoal_optics_sample_env(const uint16_t *plate, int cx, int cy, uint8_t out_rgb[3])
+void shoal_optics_sample_env_wide(const uint16_t *plate, int plate_w, int src_ox,
+                                  int cx, int cy, uint8_t out_rgb[3])
 {
     if (!plate) {
         out_rgb[0] = 64;
@@ -199,13 +206,15 @@ void shoal_optics_sample_env(const uint16_t *plate, int cx, int cy, uint8_t out_
         out_rgb[2] = 96;
         return;
     }
+    if (plate_w < 1024)
+        plate_w = 1024;
     static const int ox[4] = {-26, 26, 0, 0};
     static const int oy[4] = {0, 0, -18, 22};
     int sr = 0, sg = 0, sb = 0;
     for (int k = 0; k < 4; ++k) {
-        int px = clampi(cx + ox[k], 0, 1023);
+        int px = clampi(cx + src_ox + ox[k], 0, plate_w - 1);
         int py = clampi(cy + oy[k], 0, 599);
-        uint16_t c = plate[py * 1024 + px];
+        uint16_t c = plate[py * plate_w + px];
         sr += ((c >> 11) & 31) << 3;
         sg += ((c >> 5) & 63) << 2;
         sb += (c & 31) << 3;
@@ -213,6 +222,11 @@ void shoal_optics_sample_env(const uint16_t *plate, int cx, int cy, uint8_t out_
     out_rgb[0] = (uint8_t)(sr >> 2);
     out_rgb[1] = (uint8_t)(sg >> 2);
     out_rgb[2] = (uint8_t)(sb >> 2);
+}
+
+void shoal_optics_sample_env(const uint16_t *plate, int cx, int cy, uint8_t out_rgb[3])
+{
+    shoal_optics_sample_env_wide(plate, 1024, 0, cx, cy, out_rgb);
 }
 
 void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
@@ -223,16 +237,16 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
 {
     // Depth distance d in [0, 1]: 0 = right at front glass (z=+152), 1 = back wall (z=-152).
     float d = clampf((140.0f - z) * (1.0f / 292.0f), 0.0f, 1.0f);
-    // Vertical illumination: top water is brighter (1.06x), bottom cavity slightly deeper (0.86x).
+    // Vertical illumination: bright overhead surface light (1.09x) tapering naturally into shaded cavities (0.83x).
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
-    float v_light = 1.06f - 0.18f * y_norm * (optics->sun_power * (1.0f / 255.0f));
+    float v_light = 1.09f - 0.25f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
     // Beer-Lambert underwater wavelength absorption + film-VFX black-level veil matching:
     // Real water scatters a minimum ambient veil even on foreground creatures so dark stripes never
-    // punch through as pure studio #000000 ink!
-    float min_veil = optics->is_marine ? 0.085f : (optics->fog_strength > 165 ? 0.125f : 0.075f);
+    // punch through darker than the deepest real underwater shadows in the tank!
+    float min_veil = optics->is_marine ? 0.115f : (optics->fog_strength > 165 ? 0.155f : 0.105f);
     float fog_base = d * d * 0.45f + d * 0.55f;
-    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.48f, 0.0f, 0.58f);
+    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.48f, 0.0f, 0.60f);
     float red_abs = 1.0f - d * (optics->is_marine ? 0.25f : 0.15f);
 
     // Combined multiplicative channel gains in Q8 (256 = 1.0x)
@@ -243,13 +257,13 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
     mul_g = clampi(mul_g, 48, 310);
     mul_b = clampi(mul_b, 56, 310);
 
-    // Local environment bounce coupling (12-18% ambient wrap so creatures sit INSIDE the water)
-    int env_w = 32 + (int)(d * 16.0f);
+    // Rich local environment bounce coupling (19-30% real background wrap so creatures sit INSIDE the water!)
+    int env_w = 48 + (int)(d * 28.0f);
     int fog_w = (int)(fog_amt * 256.0f + 0.5f);
     int keep_w = 256 - fog_w - env_w;
-    if (keep_w < 72) {
-        env_w = 256 - fog_w - 72;
-        keep_w = 72;
+    if (keep_w < 68) {
+        env_w = 256 - fog_w - 68;
+        keep_w = 68;
     }
 
     int add_r = light->fog_r * fog_w + env_rgb[0] * env_w;
@@ -269,11 +283,13 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
         int g = (g6 << 2) | (g6 >> 4);
         int b = (b5 << 3) | (b5 >> 2);
 
-        // Gentle ~10% underwater chroma harmonization softens harsh studio primaries
+        // Depth-aware underwater chroma harmonization (~12% near -> ~24% deep behind hardscape)
+        int desat = 30 + (int)(d * 32.0f);
+        int sat_keep = 256 - desat;
         int lum = (r * 77 + g * 150 + b * 29) >> 8;
-        r = (r * 230 + lum * 26) >> 8;
-        g = (g * 230 + lum * 26) >> 8;
-        b = (b * 230 + lum * 26) >> 8;
+        r = (r * sat_keep + lum * desat) >> 8;
+        g = (g * sat_keep + lum * desat) >> 8;
+        b = (b * sat_keep + lum * desat) >> 8;
 
         // Apply water ambient + circadian light
         r = (r * mul_r) >> 8;
@@ -292,11 +308,16 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
     }
 }
 
-SHOAL_IRAM void shoal_optics_grade_plate_rows(const uint16_t *raw_plate, uint16_t *lit_plate,
-                                              int y0, int y1, const ShoalLightingState *light)
+SHOAL_IRAM void shoal_optics_grade_plate_rows_wide(const uint16_t *raw_plate, int plate_w, int src_ox,
+                                                   uint16_t *lit_plate, int y0, int y1,
+                                                   const ShoalLightingState *light)
 {
     if (!raw_plate || !lit_plate)
         return;
+    if (plate_w < 1024)
+        plate_w = 1024;
+    if (src_ox < 0) src_ox = 0;
+    if (src_ox > plate_w - 1024) src_ox = plate_w - 1024;
     if (y0 < 0) y0 = 0;
     if (y1 > 600) y1 = 600;
     if (y0 >= y1)
@@ -318,11 +339,18 @@ SHOAL_IRAM void shoal_optics_grade_plate_rows(const uint16_t *raw_plate, uint16_
         g_lut[i] = (uint16_t)(gv << 5);
     }
 
-    const uint16_t *src = raw_plate + (size_t)y0 * 1024;
-    uint16_t *dst = lit_plate + (size_t)y0 * 1024;
-    size_t count = (size_t)(y1 - y0) * 1024;
-    for (size_t i = 0; i < count; ++i) {
-        uint16_t c = src[i];
-        dst[i] = r_lut[c >> 11] | g_lut[(c >> 5) & 63] | b_lut[c & 31];
+    for (int y = y0; y < y1; ++y) {
+        const uint16_t *src = raw_plate + (size_t)y * (size_t)plate_w + src_ox;
+        uint16_t *dst = lit_plate + (size_t)y * 1024;
+        for (int x = 0; x < 1024; ++x) {
+            uint16_t c = src[x];
+            dst[x] = r_lut[c >> 11] | g_lut[(c >> 5) & 63] | b_lut[c & 31];
+        }
     }
+}
+
+SHOAL_IRAM void shoal_optics_grade_plate_rows(const uint16_t *raw_plate, uint16_t *lit_plate,
+                                              int y0, int y1, const ShoalLightingState *light)
+{
+    shoal_optics_grade_plate_rows_wide(raw_plate, 1024, 0, lit_plate, y0, y1, light);
 }

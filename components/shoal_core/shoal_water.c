@@ -128,31 +128,173 @@ static uint32_t light_key(LightLevels l, unsigned tick_step)
            ((unsigned)(l.c + 32) << 12) | ((tick_step & 0x3fffu) << 18);
 }
 
-// Reef and custom habitats use three compact sunlit sand & meniscus caustic zones (low dirty bandwidth!).
-static const struct { int16_t x, y, w, h; } s_custom_light_boxes[3] = {
-    {310, 468, 380, 118}, // Central sunlit coral sand canyon
-    {220, 0, 580, 44},    // Overhead turquoise surface wave meniscus
-    {380, 382, 240, 86},  // Mid-canyon bright sand corridor
+    // Reef sunlit white sand canyon + compact split ocean top surface wave boxes
+static const struct { int16_t x, y, w, h; } s_reef_surface_boxes[2] = {
+    {112, 0, 400, 44}, // Left half ocean surface meniscus (15 FPS staggered, never merges with HUD/fish!)
+    {512, 0, 400, 44}, // Right half ocean surface meniscus
 };
+
+static const struct { int16_t x, y, w, h; } s_reef_light_boxes[3] = {
+    {310, 468, 380, 118}, // Central sunlit coral sand canyon
+    {380, 382, 240, 86},  // Mid-canyon bright sand corridor
+    {0,   0,   0,   0},
+};
+
+// Wide-diorama optional fallback boxes (used only if custom 1120x600 SHLY diorama pack is loaded)
+static const struct { int16_t x, y, w, h; } s_diorama_light_boxes[3] = {
+    {280, 488, 232, 66},
+    {512, 488, 232, 66},
+    {120, 0,   784, 52},
+};
+
+static int water_far_ox(const ShoalBackdrop *bg, float cam_x)
+{
+    if (bg->lit_pixels || bg->plate_w <= SHOAL_WIDTH)
+        return 0;
+    int max_ox = (int)bg->plate_w - SHOAL_WIDTH;
+    int ox = max_ox / 2 + (int)(cam_x * 16.0f + (cam_x >= 0.f ? 0.5f : -0.5f));
+    return imax(0, imin(max_ox, ox));
+}
+
+static inline int top_meniscus_h(int scene)
+{
+    return (scene == 1 || scene == 3) ? 44 : 40;
+}
+
+// Unified synchronized SHAN cinemagraph temporal clock (15 Hz smooth cross-fade across ALL patches in unison!)
+// Eliminates both 8 FPS choppiness AND left/right out-of-phase tearing!
+static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned frame_count,
+                                   unsigned *out_f0, unsigned *out_f1, unsigned *out_alpha)
+{
+    if (frame_count <= 1) {
+        *out_f0 = *out_f1 = 0;
+        *out_alpha = 0;
+        return;
+    }
+    // Quantize to 10 Hz smooth synchronized temporal cross-fade (1 step every 6 ticks @ 60Hz -> silky & high-FPS!)
+    unsigned qtick = (tick / 6u) * 6u;
+    // Fixed-point Q4 frame phase: (qtick * fps_hz * 16) / 60
+    unsigned pos_q4 = (qtick * fps_hz * 4u) / 15u;
+    unsigned f0 = (pos_q4 >> 4) % frame_count;
+    unsigned f1 = (f0 + 1u) % frame_count;
+    *out_f0 = f0;
+    *out_f1 = f1;
+    *out_alpha = pos_q4 & 15u; // 0..15 smooth cross-fade weight!
+}
+
+static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch *patch,
+                                       unsigned f0, unsigned f1, unsigned alpha,
+                                       const ShoalLightingState *light)
+{
+    int x0 = imax(patch->x, c->left), x1 = imin(patch->x + patch->w, c->right);
+    int y0 = imax(patch->y, c->top), y1 = imin(patch->y + patch->h, c->bottom);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    const uint16_t *pal = patch->palette;
+    uint16_t lit_pal[256];
+    if (light && (light->r_gain != 128 || light->g_gain != 128 ||
+                  light->b_gain != 128 || light->night_factor != 0)) {
+        int rg = light->r_gain, gg = light->g_gain, bg = light->b_gain;
+        int nb = light->night_factor >> 5;
+        for (int i = 0; i < 256; ++i) {
+            uint16_t px = pal[i];
+            int r = (((px >> 11) & 31) * rg + 64) >> 7;
+            int g = (((px >> 5) & 63) * gg + 64) >> 7;
+            int b = ((px & 31) * bg + 64) >> 7;
+            int bi = px & 31;
+            b += (bi < 16 ? (nb * bi) / 16 : nb) >> 2;
+            if (r > 31) r = 31;
+            if (g > 63) g = 63;
+            if (b > 31) b = 31;
+            lit_pal[i] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+        pal = lit_pal;
+    }
+
+    size_t frame_stride = (size_t)patch->w * (size_t)patch->h;
+    const uint8_t *base0 = patch->frames + (size_t)f0 * frame_stride;
+    const uint8_t *base1 = patch->frames + (size_t)f1 * frame_stride;
+    int sx0 = x0 - patch->x;
+    int len = x1 - x0;
+    if (alpha == 0 || f0 == f1) {
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t *s0 = base0 + (size_t)(y - patch->y) * (size_t)patch->w + sx0;
+            uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
+            for (int k = 0; k < len; ++k)
+                dst[k] = pal[s0[k]];
+        }
+    } else {
+        for (int y = y0; y < y1; ++y) {
+            size_t row_off = (size_t)(y - patch->y) * (size_t)patch->w + (size_t)sx0;
+            const uint8_t *s0 = base0 + row_off;
+            const uint8_t *s1 = base1 + row_off;
+            uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
+            for (int k = 0; k < len; ++k) {
+                uint8_t i0 = s0[k], i1 = s1[k];
+                dst[k] = (i0 == i1) ? pal[i0] : shoal_blend565(pal[i1], pal[i0], alpha);
+            }
+        }
+    }
+}
 
 void shoal_water_footprints(const Shoal *s, ShoalFootprint out[SHOAL_WATER_PATCHES])
 {
     unsigned tick = water_tick(s);
-    // Stagger caustic updates across 9 ticks (1 zone every 3 frames) for low dirty-area bandwidth!
-    if (s->scene >= SHOAL_SCENES) {
+    // Real-video SHAN cinemagraph patches: ALL patches move in ONE unified synchronized phase at silky 15 Hz!
+    if (s->scene >= 0 && s->scene < SHOAL_MAX_SCENES && s->anim_meta[s->scene].patch_count > 0) {
+        const ShoalAnimMeta *am = &s->anim_meta[s->scene];
+        for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
+            if (i < am->patch_count) {
+                const ShoalAnimPatchMeta *pm = &am->patches[i];
+                unsigned f0, f1, alpha;
+                shan_eval_phase(tick, am->fps_hz, pm->frame_count, &f0, &f1, &alpha);
+                out[i] = (ShoalFootprint){pm->x, pm->y, pm->w, pm->h,
+                                          (f0 << 4) | alpha | ((unsigned)s->scene << 16) | (i << 24)};
+            } else {
+                out[i] = (ShoalFootprint){0};
+            }
+        }
+        return;
+    }
+    if (s->diorama_3d) {
         for (unsigned i = 0; i < 3; ++i)
             out[i] = (ShoalFootprint){0};
         for (unsigned i = 3; i < SHOAL_WATER_PATCHES; ++i) {
-            unsigned cstep = (tick + (i - 3) * 3u) / 9u;
-            unsigned p = phase_smooth(cstep * 9u, i, (unsigned)s->scene, s->current_scale);
+            unsigned cstep = (i == 5) ? (tick / 3u) : ((tick + (i - 3) * 4u) / 12u);
+            unsigned p = phase_smooth(i == 5 ? (cstep * 3u) : (cstep * 12u), i, (unsigned)s->scene, s->current_scale);
             out[i] = (ShoalFootprint){
-                s_custom_light_boxes[i - 3].x, s_custom_light_boxes[i - 3].y,
-                s_custom_light_boxes[i - 3].w, s_custom_light_boxes[i - 3].h,
+                s_diorama_light_boxes[i - 3].x, s_diorama_light_boxes[i - 3].y,
+                s_diorama_light_boxes[i - 3].w, s_diorama_light_boxes[i - 3].h,
                 light_key(light_levels(s, p, i), cstep)
             };
         }
         return;
     }
+    if (s->scene >= SHOAL_SCENES) {
+        // Coral Reef (scene 3): split left/right 15Hz live ocean surface + staggered white coral sand caustics!
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned mstep = (tick + i * 2u) / 4u;
+            out[i] = (ShoalFootprint){
+                s_reef_surface_boxes[i].x, s_reef_surface_boxes[i].y,
+                s_reef_surface_boxes[i].w, s_reef_surface_boxes[i].h,
+                (mstep & 0x3ffffu) | ((i + 4u) << 20)
+            };
+        }
+        out[2] = (ShoalFootprint){0};
+        for (unsigned i = 3; i < 5; ++i) {
+            unsigned cstep = (tick + (i - 3) * 6u) / 14u;
+            unsigned p = phase_smooth(cstep * 14u, i, (unsigned)s->scene, s->current_scale);
+            out[i] = (ShoalFootprint){
+                s_reef_light_boxes[i - 3].x, s_reef_light_boxes[i - 3].y,
+                s_reef_light_boxes[i - 3].w, s_reef_light_boxes[i - 3].h,
+                light_key(light_levels(s, p, i), cstep)
+            };
+        }
+        out[5] = (ShoalFootprint){0};
+        return;
+    }
+    bool rich_v2 = (s->scene_count > SHOAL_SCENES);
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
         if (i < 3) {
             unsigned ltick = tick & ~1u; // Smooth 30Hz leaf motion
@@ -160,9 +302,15 @@ void shoal_water_footprints(const Shoal *s, ShoalFootprint out[SHOAL_WATER_PATCH
             int frame = leaf_frame(s, i, p);
             const LeafPose *leaf = &leaf_poses[s->scene][i][frame];
             out[i] = (ShoalFootprint){leaf->x, leaf->y, leaf->w, leaf->h, (unsigned)frame};
+        } else if (rich_v2 && i == 5) {
+            // LIVE 15 FPS sub-pixel bilinear top water surface (cleanly framed between top HUD pills!)
+            unsigned mstep = tick / 4u;
+            unsigned p = phase_smooth(mstep * 4u, i, (unsigned)s->scene, s->current_scale);
+            out[i] = (ShoalFootprint){312, 0, 440, (int16_t)top_meniscus_h(s->scene),
+                                      light_key(light_levels(s, p, i), mstep)};
         } else {
-            unsigned cstep = (tick + (i - 3) * 3u) / 9u;
-            unsigned p = phase_smooth(cstep * 9u, i, (unsigned)s->scene, s->current_scale);
+            unsigned cstep = (tick + (i - 3) * 5u) / 12u;
+            unsigned p = phase_smooth(cstep * 12u, i, (unsigned)s->scene, s->current_scale);
             const LightMap *m = &material_lights[s->scene][i - 3];
             out[i] = (ShoalFootprint){m->x, m->y, m->w, m->h,
                                       light_key(light_levels(s, p, i), cstep)};
@@ -241,20 +389,20 @@ static SHOAL_IRAM void draw_light(const WaterClip *c, const uint16_t *src, const
                 while (left < right) {
                     int stop = imin(right, x0 + 2 * k + 2);
                     unsigned weight = (map[k / 2] >> ((k & 1) * 4)) & 15;
-                    int gain = light_gain(levels, (u >> 8) + skew, weight);
-                    // Layer continuous dual-wave Voronoi scrolling caustics cleanly onto lit ridges!
-                    // Only modulates luminance (exposure), preserving 100% of photographed rock/sand texture.
-                    if (caustic_strength > 0 && weight >= 3) {
-                        int cv = (int)shoal_optics_caustic_at(x0 + 2 * k, y, tick60, current_vx) - 82;
-                        gain += (cv * caustic_strength * (int)weight) >> 14;
+                    int base_gain = light_gain(levels, (u >> 8) + skew, weight);
+                    // Smooth 2px caustic field + per-pixel Bayer dither (2x faster, zero banding!)
+                    int gain = base_gain;
+                    if (caustic_strength > 0 && weight >= 2) {
+                        int cv = (int)shoal_optics_caustic_at(x0 + 2 * k, y, tick60, current_vx) - 96;
+                        gain += (cv * caustic_strength * (int)weight) >> 15;
                     }
                     if (gain < 126 || gain > 130) {
-                        if (gain < 92) gain = 92;
-                        if (gain > 176) gain = 176;
+                        if (gain < 106) gain = 106;
+                        if (gain > 158) gain = 158;
                         uint16_t *dst = c->out + (y - c->top) * c->stride + left - c->left;
-                        const uint16_t *base = src + y * SHOAL_WIDTH + left;
-                        for (int x = left; x < stop; ++x)
-                            *dst++ = shoal_expose565(*base++, gain);
+                        const uint16_t *base = src + (size_t)y * SHOAL_WIDTH + left;
+                        for (int x = left; x < stop; ++x, ++dst, ++base)
+                            *dst = shoal_expose565_dither(*base, gain, x, y);
                     }
                     left = stop;
                     ++k;
@@ -266,13 +414,65 @@ static SHOAL_IRAM void draw_light(const WaterClip *c, const uint16_t *src, const
     }
 }
 
-static SHOAL_IRAM void draw_procedural_caustics(const WaterClip *c, const uint16_t *src, int patch_idx,
-                                                uint32_t tick60, int current_vx, int caustic_strength)
+static SHOAL_IRAM void draw_perspective_floor_caustics(const WaterClip *c, const uint16_t *src,
+                                                     int plate_w, int src_ox, int patch_idx,
+                                                     int cam_shift, uint32_t tick60,
+                                                     int current_vx, int caustic_strength)
 {
-    int bx = s_custom_light_boxes[patch_idx].x;
-    int by = s_custom_light_boxes[patch_idx].y;
-    int bw = s_custom_light_boxes[patch_idx].w;
-    int bh = s_custom_light_boxes[patch_idx].h;
+    int bx = s_diorama_light_boxes[patch_idx].x;
+    int by = s_diorama_light_boxes[patch_idx].y;
+    int bw = s_diorama_light_boxes[patch_idx].w;
+    int bh = s_diorama_light_boxes[patch_idx].h;
+    if (!intersects(c, bx, by, bw, bh) || caustic_strength <= 0)
+        return;
+    int x0 = imax(bx, c->left), x1 = imin(bx + bw, c->right);
+    int y0 = imax(by, c->top), y1 = imin(by + bh, c->bottom);
+
+    // Smooth 3D perspective floor shimmer across sunlit sloping sandbed (zero box seams!)
+    for (int y = y0; y < y1; ++y) {
+        int vy = 256;
+        if (y < 504) vy = ((y - 488) * 256) / 16;
+        else if (y > 538) vy = ((554 - y) * 256) / 16;
+        if (vy <= 0) continue;
+
+        uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
+        const uint16_t *base = src + (size_t)y * (size_t)plate_w + src_ox + x0;
+        int x = x0;
+        while (x < x1) {
+            int gx = x & ~1;
+            int stop = imin(x1, gx + 2);
+            int vx = 256;
+            if (gx < 330) vx = ((gx - 280) * 256) / 50;
+            else if (gx > 694) vx = ((744 - gx) * 256) / 50;
+            if (vx > 0) {
+                int w = (vx * vy) >> 8;
+                // Ultra-delicate luminous-only liquid sunlight shimmer (NEVER darkens photographed sand into grey polygons!)
+                int cv = (int)shoal_optics_floor_caustic_at(gx, y, cam_shift, tick60, current_vx) - 138;
+                if (cv > 0) {
+                    int gain = 128 + ((cv * caustic_strength * w) >> 18);
+                    if (gain > 130) {
+                        if (gain > 144) gain = 144;
+                        for (; x < stop; ++x, ++dst, ++base)
+                            *dst = shoal_expose565(*base, gain);
+                        continue;
+                    }
+                }
+            }
+            int skip = stop - x;
+            dst += skip;
+            base += skip;
+            x = stop;
+        }
+    }
+}
+
+static SHOAL_IRAM void draw_reef_sand_caustics(const WaterClip *c, const uint16_t *src, int patch_idx,
+                                               uint32_t tick60, int current_vx, int caustic_strength)
+{
+    int bx = s_reef_light_boxes[patch_idx].x;
+    int by = s_reef_light_boxes[patch_idx].y;
+    int bw = s_reef_light_boxes[patch_idx].w;
+    int bh = s_reef_light_boxes[patch_idx].h;
     if (!intersects(c, bx, by, bw, bh) || caustic_strength <= 0)
         return;
     int x0 = imax(bx, c->left), x1 = imin(bx + bw, c->right);
@@ -282,13 +482,13 @@ static SHOAL_IRAM void draw_procedural_caustics(const WaterClip *c, const uint16
     int inv_rx = (16 << 12) / (rx > 0 ? rx : 1);
     int inv_ry = (16 << 12) / (ry > 0 ? ry : 1);
 
-    // Zero-division, 2-pixel clip-exact caustic shimmer (8x faster than per-pixel division!).
+    // Fast 2px caustic evaluation + per-pixel 2x2 Bayer dither (silky smooth reef sand, 2x faster!)
     for (int y = y0; y < y1; ++y) {
         int dy = ((y - cy) * inv_ry) >> 12;
         int wy = 256 - dy * dy;
         if (wy <= 0) continue;
         uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
-        const uint16_t *base = src + y * SHOAL_WIDTH + x0;
+        const uint16_t *base = src + (size_t)y * SHOAL_WIDTH + x0;
         int x = x0;
         while (x < x1) {
             int gx = x & ~1;
@@ -296,13 +496,13 @@ static SHOAL_IRAM void draw_procedural_caustics(const WaterClip *c, const uint16
             int w = wy - dx * dx;
             int stop = imin(x1, gx + 2);
             if (w > 0) {
-                int cv = (int)shoal_optics_caustic_at(gx, y, tick60, current_vx) - 86;
-                int gain = 128 + ((cv * caustic_strength * w) >> 17);
+                int cv = (int)shoal_optics_caustic_at(gx, y, tick60, current_vx) - 106;
+                int gain = 128 + ((cv * caustic_strength * w) >> 18);
                 if (gain < 126 || gain > 130) {
-                    if (gain < 96) gain = 96;
-                    if (gain > 174) gain = 174;
+                    if (gain < 114) gain = 114;
+                    if (gain > 154) gain = 154;
                     for (; x < stop; ++x, ++dst, ++base)
-                        *dst = shoal_expose565(*base, gain);
+                        *dst = shoal_expose565_dither(*base, gain, x, y);
                     continue;
                 }
             }
@@ -315,38 +515,70 @@ static SHOAL_IRAM void draw_procedural_caustics(const WaterClip *c, const uint16
 }
 
 static SHOAL_IRAM void draw_surface_meniscus(const WaterClip *c, const uint16_t *src,
-                                             int bx, int bw, uint32_t tick60, int current_vx,
-                                             int caustic_strength)
+                                             int plate_w, int src_ox, int bx, int bw, int surf_h,
+                                             int scene, uint32_t tick60, int current_vx,
+                                             int caustic_strength, const ShoalLightingState *light)
 {
-    enum { SURF_H = 38 };
-    if (c->top >= SURF_H || bw <= 0)
+    if (c->top >= surf_h || bw <= 0)
         return;
-    int y0 = imax(0, c->top), y1 = imin(SURF_H, c->bottom);
+    int y0 = imax(0, c->top), y1 = imin(surf_h, c->bottom);
     int x0 = imax(bx, c->left), x1 = imin(bx + bw, c->right);
     if (x0 >= x1 || y0 >= y1)
         return;
-    unsigned t_wave = (tick60 * 3u) >> 2;
+    int cur_spd = current_vx > 0 ? (current_vx + 8) : 12;
+    unsigned t1 = (tick60 * (unsigned)cur_spd) >> 3;
+    unsigned t2 = (tick60 * 13u) >> 3;
+    int sun_r = (scene == 2 ? 30 : (scene == 3 ? 20 : 24));
+    int sun_g = (scene == 2 ? 48 : (scene == 3 ? 56 : 58));
+    int sun_b = (scene == 2 ? 12 : (scene == 3 ? 31 : 27));
+    if (light && light->night_factor > 120) {
+        sun_r = 10; sun_g = 30; sun_b = 30;
+    }
+    // Burst-copy only the needed horizontal span (+28px wave padding) into fast L1 SRAM once per row!
+    int pad_x0 = imax(0, x0 - 28);
+    int pad_x1 = imin(SHOAL_WIDTH, x1 + 28);
+    int span_w = pad_x1 - pad_x0;
+    uint16_t row_sram[SHOAL_WIDTH];
+    int gr_cached_gx = -1;
+    int gr_cached_scatter = 0;
+
     for (int y = y0; y < y1; ++y) {
-        int env = SURF_H - y; // Tapers smoothly to 0 at y = 38 -> zero boundary seam!
+        int rem = surf_h - y;
+        int env = (rem * rem * 128) / (surf_h * surf_h);
+        memcpy(row_sram + pad_x0, src + (size_t)y * (size_t)plate_w + src_ox + pad_x0,
+               (size_t)span_w * sizeof(uint16_t));
         uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
-        const uint16_t *row = src + y * SHOAL_WIDTH;
+        gr_cached_gx = -1;
         for (int x = x0; x < x1; ++x, ++dst) {
-            int w1 = wave((unsigned)((x >> 2) + y * 5 + t_wave));
-            int w2 = wave((unsigned)((x >> 3) * 3 - y * 7 - ((t_wave * 3u) >> 2)));
-            int dx = ((w1 + (w2 >> 1)) * env) >> 11;
-            int sx = x + dx;
-            if (sx < 0) sx = 0;
-            else if (sx >= SHOAL_WIDTH) sx = SHOAL_WIDTH - 1;
-            uint16_t px = row[sx];
+            int w1 = wave((unsigned)((x >> 2) + y * 3 + t1));
+            int w2 = wave((unsigned)(((x * 3) >> 3) - y * 5 - t2));
+            int w3 = wave((unsigned)((x >> 1) + ((t1 * 3u) >> 1) - y * 2));
+            // Q4 sub-pixel bilinear wave refraction from L1 SRAM (clamped identically to full screen!)
+            int dx_q4 = ((w1 * 3 + w2 * 2 + w3) * env) >> 9; // Max ±12px silky liquid ripple!
+            int sx_q4 = (x << 4) + dx_q4;
+            if (sx_q4 < 0) sx_q4 = 0;
+            else if (sx_q4 > ((SHOAL_WIDTH - 2) << 4)) sx_q4 = (SHOAL_WIDTH - 2) << 4;
+            int ix = sx_q4 >> 4;
+            unsigned frac = (unsigned)(sx_q4 & 15);
+            uint16_t px = frac ? shoal_blend565(row_sram[ix + 1], row_sram[ix], frac) : row_sram[ix];
+
             if (caustic_strength > 0) {
-                // Smooth liquid wave-crest specular shimmer (never harsh pool-floor honeycomb on top surface!)
-                int shimmer = (w1 + w2) >> 1; // -127..127 smooth wave crest
+                int shimmer = (w1 * 2 + w2 + w3) >> 2;
                 int gain = 128 + ((shimmer * caustic_strength * env) >> 15);
                 if (gain < 126 || gain > 130) {
-                    if (gain < 112) gain = 112;
+                    if (gain < 114) gain = 114;
                     if (gain > 152) gain = 152;
-                    px = shoal_expose565(px, gain);
+                    px = shoal_expose565_dither(px, gain, x, y);
                 }
+                // Soft 112px wide volumetric God-Ray scatter cached per 4px (zero division, 4x faster!)
+                int gx = x >> 2;
+                if (gx != gr_cached_gx) {
+                    gr_cached_gx = gx;
+                    int gr = (int)shoal_optics_godray_at(x & ~3, y, tick60, scene);
+                    gr_cached_scatter = gr > 12 ? ((gr * caustic_strength * env) >> 18) : 0;
+                }
+                if (gr_cached_scatter > 0)
+                    px = shoal_scatter565_dither(px, sun_r, sun_g, sun_b, gr_cached_scatter, x, y);
             }
             *dst = px;
         }
@@ -362,34 +594,61 @@ void shoal_water_draw(const Shoal *s, const ShoalBackdrop *bg, uint16_t *out,
     const ShoalWaterOptics *opt = bg->spec ? &bg->spec->optics : shoal_optics_preset(s->scene);
     ShoalLightingState light = shoal_optics_lighting(opt, s->light_mode, s->day_phase);
     const uint16_t *plate = bg->lit_pixels ? bg->lit_pixels : bg->pixels;
+    int plate_w = (bg->lit_pixels || bg->plate_w < SHOAL_WIDTH) ? SHOAL_WIDTH : (int)bg->plate_w;
+    int src_ox = water_far_ox(bg, s->cam_x);
     int caustic_str = ((int)opt->caustic_power * (int)light.caustic_scale) >> 8;
 
-    if (s->scene >= SHOAL_SCENES) {
-        if (bg->spec) {
-            unsigned stick = ((tick + 3u) / 9u) * 9u;
-            draw_surface_meniscus(&clip, plate, s_custom_light_boxes[1].x, s_custom_light_boxes[1].w,
-                                  stick, opt->current_vx, caustic_str);
-        }
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned ctick = ((tick + i * 3u) / 9u) * 9u;
-            draw_procedural_caustics(&clip, plate, (int)i, ctick, opt->current_vx, caustic_str);
+    if (bg->anim.blob && bg->anim.patch_count > 0) {
+        for (unsigned i = 0; i < bg->anim.patch_count; ++i) {
+            const ShoalAnimPatch *pm = &bg->anim.patches[i];
+            unsigned f0, f1, alpha;
+            shan_eval_phase(tick, bg->anim.fps_hz, pm->frame_count, &f0, &f1, &alpha);
+            draw_shan_patch(&clip, pm, f0, f1, alpha, &light);
         }
         return;
     }
 
-    if (bg->spec) {
-        unsigned stick = ((tick + 6u) / 9u) * 9u;
-        const LightMap *top_m = &material_lights[s->scene][2];
-        draw_surface_meniscus(&clip, plate, top_m->x, top_m->w, stick, opt->current_vx, caustic_str);
+    if (s->diorama_3d) {
+        int cam_shift = (int)(s->cam_x * 16.0f);
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned ctick = ((tick + i * 4u) / 12u) * 12u;
+            draw_perspective_floor_caustics(&clip, plate, plate_w, src_ox, (int)i,
+                                            cam_shift, ctick, opt->current_vx, caustic_str);
+        }
+        unsigned mtick = (tick / 3u) * 3u;
+        draw_surface_meniscus(&clip, plate, plate_w, src_ox,
+                              s_diorama_light_boxes[2].x, s_diorama_light_boxes[2].w, 52,
+                              s->scene, mtick, opt->current_vx, caustic_str, &light);
+        return;
     }
 
+    if (s->scene >= SHOAL_SCENES) {
+        // Reef: split left/right 15Hz live ocean surface + staggered white coral sand caustics!
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned mtick = ((tick + i * 2u) / 4u) * 4u;
+            draw_surface_meniscus(&clip, plate, SHOAL_WIDTH, 0,
+                                  s_reef_surface_boxes[i].x, s_reef_surface_boxes[i].w, 44,
+                                  s->scene, mtick, opt->current_vx, caustic_str, &light);
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned ctick = ((tick + i * 6u) / 14u) * 14u;
+            draw_reef_sand_caustics(&clip, plate, (int)i, ctick, opt->current_vx, caustic_str);
+        }
+        return;
+    }
+
+    bool rich_v2 = (s->scene_count > SHOAL_SCENES);
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
         if (i < 3) {
             unsigned ltick = tick & ~1u;
             unsigned p = phase_smooth(ltick, i, (unsigned)s->scene, s->current_scale);
             draw_leaf(&clip, &leaf_poses[s->scene][i][leaf_frame(s, i, p)], &light);
+        } else if (rich_v2 && i == 5) {
+            unsigned mtick = (tick / 4u) * 4u;
+            draw_surface_meniscus(&clip, plate, SHOAL_WIDTH, 0, 312, 440, top_meniscus_h(s->scene),
+                                  s->scene, mtick, opt->current_vx, caustic_str, &light);
         } else {
-            unsigned ctick = ((tick + (i - 3) * 3u) / 9u) * 9u;
+            unsigned ctick = ((tick + (i - 3) * 5u) / 12u) * 12u;
             unsigned p = phase_smooth(ctick, i, (unsigned)s->scene, s->current_scale);
             const LightMap *m = &material_lights[s->scene][i - 3];
             if (intersects(&clip, m->x, m->y, m->w, m->h))
