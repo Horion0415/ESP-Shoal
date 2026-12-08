@@ -13,10 +13,10 @@ To replace a fish, supply a transparent right-facing side view and its six match
 
 For moving foliage, trace each leaf midrib or hanging root from anchor to tip in [pack_water.py](../tools/pack_water.py). Each point gives a scan coordinate, a centre and a half-width in native pixels. Adjust the lighting polygons to follow sunlit rock, substrate or surface reflections. Run the water packer after rebuilding the habitat plates.
 
-From the repository root, inside a Python virtual environment:
+To reproduce the shipped assets, run the packers from the repository root in a Python virtual environment.
 
 ```sh
-python -m pip install pillow numpy
+python -m pip install -r tools/requirements.txt
 python tools/pack_fish.py
 python tools/pack_habitat.py
 python tools/pack_life.py

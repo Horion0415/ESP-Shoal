@@ -1,5 +1,6 @@
 """Repack the original aquarium plate into little-endian RGB565 and a 1-bit occluder."""
 from pathlib import Path
+from struct import iter_unpack
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -64,7 +65,7 @@ def pack(plate):
     # Each channel is rounded to adjacent native levels using the same ordered
     # threshold. This preserves smooth water gradients on both RGB565 displays.
     data = bytearray(WIDTH * HEIGHT * 2)
-    for i, (r, g, b) in enumerate(plate.getdata()):
+    for i, (r, g, b) in enumerate(iter_unpack("BBB", plate.tobytes())):
         x, y = i % WIDTH, i // WIDTH
         threshold = (BAYER[y & 3][x & 3] * 255 + 127) // 16
         r, g, b = (r * 31 + threshold) // 255, (g * 63 + threshold) // 255, (b * 31 + threshold) // 255
@@ -92,7 +93,7 @@ def planted_tank(plate):
     for loop in BANK:
         draw.polygon(loop, fill=255)
     # PIL mode 1 packs MSB first; 1024 is byte-aligned.
-    return wood.convert("1").tobytes()
+    return wood.convert("1")
 
 
 # The near pile of rounded boulders on the left and two stones emerging
@@ -146,15 +147,24 @@ def foreground(shapes):
     draw = ImageDraw.Draw(mask)
     for loop in shapes:
         draw.polygon(loop, fill=1)
-    return mask.tobytes()
+    return mask
+
+
+# Keep open water beside the narrow branch, bank and leaf tips on the reference plates.
+HABITATS = (
+    ("habitat", None, [(438, 518), (1006, 454)]),
+    ("riverbank", RIVER_ROCKS, []),
+    ("blackwater", BLACKWATER_LEAVES, [(773, 484)]),
+)
 
 
 if __name__ == "__main__":
-    for name, shapes in (("habitat", None), ("riverbank", RIVER_ROCKS),
-                         ("blackwater", BLACKWATER_LEAVES)):
+    for name, shapes, open_water in HABITATS:
         plate = Image.open(ASSETS / (name + ".jpg")).convert("RGB")
         if plate.size != (WIDTH, HEIGHT):
             raise ValueError(f"expected {WIDTH} by {HEIGHT} {name} plate")
         (ASSETS / (name + ".rgb565")).write_bytes(pack(plate))
         occluders = planted_tank(plate) if shapes is None else foreground(shapes)
-        (ASSETS / (name + "-mask.bin")).write_bytes(occluders)
+        for point in open_water:
+            occluders.putpixel(point, 0)
+        (ASSETS / (name + "-mask.bin")).write_bytes(occluders.tobytes())
