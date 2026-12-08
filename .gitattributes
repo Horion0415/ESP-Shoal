@@ -1,0 +1,5 @@
+*.bin binary
+*.rgb565 binary
+*.sh5 binary
+*.shn binary
+*.lay binary

@@ -12,6 +12,9 @@ compile_commands.json
 # Local simulator reports and tool caches
 /reports/
 /exports/
+/assets/**/aquarium.sav
+/assets/**/aquarium.tmp
+/assets/**/aquarium.bak
 /.cache/
 .venv/
 __pycache__/
