@@ -1,6 +1,6 @@
 # Aquarium assets (ESP-Shoal v2)
 
-All habitat plates, fish cutouts, turning sheets, and wildlife sprites are original AI-generated artwork provided under the repository's Apache-2.0 license.
+The original fish, habitat and wildlife artwork is provided under the repository’s Apache-2.0 license. The stock SD pack contains 4 habitats, 18 species and 14 stock presets.
 
 ## Unified v2 Pack Layout (`assets/v2/` → `/sdcard/shoal/`)
 
@@ -9,6 +9,7 @@ All habitat plates, fish cutouts, turning sheets, and wildlife sprites are origi
 - `pack.bin` (`SHP2` binary manifest) & `pack.json` (Studio UI metadata)
 - `habitats/<id>/`:
   - `plate.rgb565` — `1024 × 600` Bayer-dithered little-endian RGB565 backdrop
+  - `anim.shn` (SHAN) stores the synchronized animated patches for the stock plate.
   - `depth.bin` — `1024 × 600` soft multi-layer depth-alpha map (high 4 bits = depth layer `0..15`, low 4 bits = anti-aliased edge alpha `0..15`)
   - `mask.bin` — `1024 × 600` 1-bit compatibility occluder mask
   - `habitat.bin` (`SHH2`) — water optics (`ambient`, `fog`, `fog_strength`, `caustic_power`, `sun_dx`, `current_vx`, `is_marine`, diffuser position), 9-point substrate contour, and default stock
@@ -21,7 +22,9 @@ All habitat plates, fish cutouts, turning sheets, and wildlife sprites are origi
 ```sh
 python -m pip install -r tools/requirements.txt
 python tools/pack_fauna.py    # Freshwater & marine wildlife (turtle, shark, anemone, jellyfish, stingray, shrimp, snail, fern)
-python tools/pack_shoal.py    # Full 4-habitat, 14-species v2 SD pack -> assets/v2/
+python tools/pack_shoal.py    # Full 4-habitat, 18-species v2 SD pack -> assets/v2/
 ```
 
 Legacy packers (`pack_fish.py`, `pack_habitat.py`, `pack_life.py`, `pack_water.py`) remain available when rebuilding Flash-embedded fallback material.
+
+The default rebuild keeps each stock SHAN loop together with its first-frame plate. To replace the loops, supply your own MP4 inputs with `--cinemagraph-dir PATH` and FFmpeg on PATH. Use `--still` for still backgrounds. Use `--diorama` for custom 1120 × 600 layered art in `assets/diorama/<id>/` (`far.jpg`, `mid.png`, `fore.png`). The shipped 1024 × 600 scenes use depth maps.
