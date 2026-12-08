@@ -27,8 +27,7 @@ bool shoal_feeding_step(Shoal *s, float dt)
 {
     const ShoalFood *lowest = NULL;
     bool has_capture = false;
-    const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
-    float cur = opt->current_vx * 0.14f * (s->current_scale > 0.f ? s->current_scale : 1.f);
+    float cur = s->life.current_speed * .14f;
 
     for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
         ShoalFood *p = &s->food[j];

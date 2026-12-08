@@ -3,6 +3,7 @@
 #include "shoal_ecology.h"
 #include "shoal_footprints.h"
 #include "shoal_feeding.h"
+#include "shoal_water.h"
 #include <math.h>
 #include <string.h>
 
@@ -31,25 +32,6 @@ static float angle_error(float to, float from)
     if (d < -PI_F)
         d += TAU_F;
     return d;
-}
-
-// Water-column particles drift gently with the scene current and vertical eddies.
-static void update_motes(Shoal *s)
-{
-    const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
-    float drift = (opt->current_vx * 0.16f) * (s->current_scale > 0.f ? s->current_scale : 1.f);
-    float qt = floorf((float)s->time * 12.f) * (1.f / 12.f);
-    for (int i = 0; i < SHOAL_MOTES; ++i) {
-        float phase = i * 2.39996f;
-        float vx = 1.4f + (float)(i % 3) * 0.9f + drift;
-        float fx = fmodf(47.f * i + qt * vx + 5.f * sinf(phase + qt * .23f) +
-                         SHOAL_WIDTH * 4.f,
-                         (float)SHOAL_WIDTH);
-        int px = (int)fx;
-        int py = (int)(62 + (i * 83) % 395 + 7 * sinf(phase + qt * .14f));
-        s->motes[i].x = (int16_t)px;
-        s->motes[i].y = (int16_t)py;
-    }
 }
 
 void shoal_emit_bubble(Shoal *s, float x, float y, float z, float radius, uint8_t kind)
@@ -84,7 +66,7 @@ void shoal_emit_bubble(Shoal *s, float x, float y, float z, float radius, uint8_
 static void step_bubbles(Shoal *s, float dt)
 {
     const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
-    float cur = opt->current_vx * 0.85f * s->current_scale;
+    float cur = s->life.current_speed * .85f;
 
     // Tight vertical champagne bubble plume + subtle organic plant/coral pearling micro-bubbles!
     if (s->diffuser_on && opt->diffuser_x > 0) {
@@ -460,7 +442,7 @@ void shoal_init(Shoal *s, uint32_t seed, const ShoalConfig *config)
 
     shoal_life_init(&s->life, s->rng);
     shoal_fauna_init(&s->fauna, s->rng);
-    update_motes(s);
+    shoal_water_step_current(s, 0.f);
     s->config = config ? *config : shoal_default_config;
     s->config.school_size = (int)limit((float)s->config.school_size, 1, SHOAL_MAX_FISH - 1);
     s->config.cruise_speed = limit(s->config.cruise_speed, 12, 100);
@@ -516,6 +498,7 @@ void shoal_bind_assets(Shoal *world, const ShoalAssets *assets)
 {
     if (!world || !assets)
         return;
+    shoal_water_bind_current(world, assets);
     shoal_render_invalidate_assets();
     if (assets->scene_count > 0 && assets->scene_count <= SHOAL_MAX_SCENES)
         world->scene_count = assets->scene_count;
@@ -947,7 +930,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     float vx = facing * f->speed;
 
     // Subtle ambient water current gently nudges midwater fish; keep strictly inside glass tank walls!
-    float cur_push = bottom ? 0.f : opt->current_vx * 0.14f * s->current_scale;
+    float cur_push = bottom ? 0.f : s->life.current_speed * .14f;
     float min_x = s->diorama_3d ? 68.f : 42.f;
     float max_x = s->diorama_3d ? 956.f : 982.f;
     float min_y = s->diorama_3d ? 54.f : 38.f;
@@ -1001,7 +984,7 @@ void shoal_step(Shoal *s, float dt)
     else s->cam_x += dcx * fminf(1.0f, 5.5f * dt);
     if (fabsf(dcy) < 0.0008f) s->cam_y = s->cam_target_y;
     else s->cam_y += dcy * fminf(1.0f, 5.5f * dt);
-    update_motes(s);
+    shoal_water_step_current(s, dt);
     step_bubbles(s, dt);
     shoal_fauna_step(&s->fauna, dt, s->scene);
     shoal_ecology_step(s, dt);

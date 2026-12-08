@@ -74,10 +74,33 @@ static int pal_scene(int scene)
     return scene >= 0 && scene < 3 ? scene : 1;
 }
 
+static void update_leaves(ShoalLife *life, float dt, int scene)
+{
+    if (scene == 3) return;  // The reef has no freshwater ribbon grass.
+    float flow = life->current_speed;
+    float strength = fminf(1.7f, fabsf(flow) * .075f);
+    // Integer harmonics share a wrap point, so leaves do not jump when the clock cycles.
+    life->time += dt * (.36f + .64f * strength);
+    if (life->time >= 64.f * pi) life->time = fmodf(life->time, 64.f * pi);
+    float angle = life->time / 32.f;
+    static const uint8_t cadence[3] = {29, 37, 19};
+    for (int i = 0; i < 3; ++i) {
+        float swell = sinf(angle * (cadence[scene] + i * 3) + 2.2f * i);
+        float eddy = sinf(angle * (cadence[scene] + 13 - i * 2) + 1.f + 2.4f * i);
+        float depth = i == 2 ? 1.f : .65f;
+        float bend = depth * (.32f * flow + strength * (5.f * swell + 1.6f * eddy));
+        life->leaf_bend[i] = (int8_t)lroundf(clampf(bend, -18.f, 18.f));
+        life->leaf_twist[i] = (int8_t)lroundf(2.f * depth * strength * eddy);
+    }
+}
+
 void shoal_life_init(ShoalLife *life, uint32_t seed)
 {
     memset(life, 0, sizeof(*life));
     life->rng = seed ? seed : 0xb4a7905du;
+    life->current_scene = -1;
+    life->current_speed = shoal_optics_preset(0)->current_vx;
+    update_leaves(life, 0.f, 0);
     for (int i = 0; i < SHOAL_SHRIMP; ++i) {
         ShoalShrimp *a = &life->shrimp[i];
         a->x = shrimp_stations[i] + (random_unit(life) - .5f) * 48;
@@ -136,10 +159,26 @@ static void advance_shrimp(ShoalLife *life, int i, float dt, float food_x, float
 void shoal_life_step(ShoalLife *life, float dt, int scene, float food_x, float food_y, bool food_active)
 {
     if (!(dt > 0)) return;
-    life->scene = habitat(scene);
-    for (int i = 0; i < 3; ++i)
-        life->brush[i] *= 1.f - 2.5f * dt;
-    life->time = fmodf(life->time + dt, 120.0f);
+    scene = habitat(scene);
+    if (life->scene != scene) {
+        memset(life->brush, 0, sizeof(life->brush));
+        memset(life->brush_velocity, 0, sizeof(life->brush_velocity));
+        life->scene = scene;
+    }
+    update_leaves(life, dt, scene);
+    // Implicit midpoint integration of a damped blade, stable at coarse frame rates.
+    float half = .5f * dt, stiffness = 23.f, drag = 5.4f;
+    float inv = 1.f / (1.f + half * drag + half * half * stiffness);
+    for (int i = 0; i < 3; ++i) {
+        float x = life->brush[i], v = life->brush_velocity[i];
+        if (fabsf(x) < .01f && fabsf(v) < .025f) {
+            life->brush[i] = life->brush_velocity[i] = 0.f;
+            continue;
+        }
+        float mid_v = (v - half * stiffness * x) * inv;
+        life->brush[i] = clampf(x + dt * mid_v, -12.f, 12.f);
+        life->brush_velocity[i] = 2.f * mid_v - v;
+    }
     for (int i = 0; i < SHOAL_SHRIMP; ++i)
         advance_shrimp(life, i, dt, food_x, food_y, food_active);
     for (int i = 0; i < SHOAL_SNAILS; ++i) {
@@ -158,17 +197,33 @@ void shoal_life_root(int scene, unsigned clump, int *x, int *y)
 
 void shoal_life_brush(ShoalLife *life, float x, float y, float depth, float vx, float dt)
 {
+    if (life->scene == 3) return;
     for (int i = 0; i < 3; ++i) {
-        Point p = grass_roots[life->scene][i];
-        float dx = fabsf(x - p.x);
-        if (dx < 35 && y > p.y - 73 && y < p.y &&
-            fabsf(depth - (i == 2 ? 85.f : -22.f)) < 42)
-            life->brush[i] = clampf(life->brush[i] + vx * dt * (1.f - dx / 35.f), -10, 10);
+        Point root = grass_roots[life->scene][i];
+        const LifeSprite *leaves = i == 2 ? grass_0 : grass_1;
+        float dx = fabsf(x - root.x), height = root.y - y;
+        float reach = leaves->w * .5f;
+        if (dx >= reach || height <= 0 || height >= leaves->h ||
+            fabsf(depth - (i == 2 ? 85.f : -22.f)) >= 42.f) continue;
+        float push = vx * dt * (1.f - dx / reach) * (.25f + .75f * height / leaves->h);
+        life->brush[i] = clampf(life->brush[i] + .72f * push, -12.f, 12.f);
+        life->brush_velocity[i] = clampf(life->brush_velocity[i] + 4.f * push, -57.f, 57.f);
     }
 }
 
 void shoal_life_startle(ShoalLife *life, int x, int y)
 {
+    if (life->scene < 3) {
+        for (int i = 0; i < 3; ++i) {
+            Point root = grass_roots[life->scene][i];
+            const LifeSprite *leaves = i == 2 ? grass_0 : grass_1;
+            float dx = root.x - x, dy = root.y - .64f * leaves->h - y;
+            float distance2 = dx * dx + dy * dy;
+            if (distance2 >= 110.f * 110.f) continue;
+            float impulse = (dx < 0.f ? -44.f : 44.f) * (1.f - distance2 / (110.f * 110.f));
+            life->brush_velocity[i] = clampf(life->brush_velocity[i] + impulse, -57.f, 57.f);
+        }
+    }
     for (int i = 0; i < SHOAL_SHRIMP; ++i) {
         ShoalShrimp *a = &life->shrimp[i];
         float dx = a->x - x, dy = a->y - y;
@@ -202,9 +257,9 @@ bool shoal_life_graze(ShoalLife *life, int food_x, int food_y)
 }
 
 static SHOAL_IRAM void sprite(const LifeClip *clip, const LifeSprite *s, const uint16_t *palette,
-                   int left, int top, int facing, int bend, int slope)
+                   int left, int top, int facing, int bend, int twist, int slope)
 {
-    int margin = bend < 0 ? -bend : bend;
+    int margin = abs(bend) + abs(twist);
     int tilt = (s->w * (slope < 0 ? -slope : slope) >> 9) + 1;
     if (left + s->w + margin <= clip->left || left - margin >= clip->right ||
         top + s->h + tilt <= clip->top || top - tilt >= clip->bottom) return;
@@ -215,11 +270,18 @@ static SHOAL_IRAM void sprite(const LifeClip *clip, const LifeSprite *s, const u
     for (int y = y0; y < y1; ++y) {
         int free_length = s->h - 1 - y;
         int shift = bend ? (bend * free_length * free_length) / (s->h * s->h) : 0;
+        int twist_shift = twist ? (twist * free_length * free_length) / (s->h * s->h) : 0;
         const uint8_t *run = s->data + s->rows[y];
         const uint8_t *end = s->data + s->rows[y + 1];
         while (run < end) {
             int start = *run++, count = *run++;
-            int x = left + shift + (facing > 0 ? start : s->w - 1 - start);
+            int blade_shift = shift;
+            if (twist_shift) {
+                int center = 2 * start + count;
+                if (center < s->w * 2 / 3) blade_shift -= twist_shift;
+                if (center > s->w * 4 / 3) blade_shift += twist_shift;
+            }
+            int x = left + blade_shift + (facing > 0 ? start : s->w - 1 - start);
             for (int i = 0; i < count; ++i, x += facing, run += 2) {
                 int py = top + y + (slope ? (x - left - s->w / 2) * slope / 256 : 0);
                 if (x < clip->left || x >= clip->right || py < clip->top || py >= clip->bottom) continue;
@@ -254,7 +316,7 @@ static void contact_shadow(const LifeClip *c, int x, int y, int rx)
 typedef struct {
     const LifeSprite *sprite;
     const uint16_t *palette;
-    int left, top, facing, bend, slope, frame;
+    int left, top, facing, bend, twist, slope, frame;
     int shadow_y, shadow_radius;
 } LifePose;
 
@@ -265,14 +327,13 @@ static bool grass_pose(const ShoalLife *life, int scene, int i, const LifeClip *
     const Point p = grass_roots[scene][i];
     const LifeSprite *s = i == 2 ? grass_0 : grass_1;
     if (clip && (p.y <= clip->top || p.y - s->h >= clip->bottom ||
-                 p.x + s->w / 2 + 26 <= clip->left || p.x - s->w / 2 - 26 >= clip->right)) {
+                 p.x + s->w / 2 + 34 <= clip->left || p.x - s->w / 2 - 34 >= clip->right)) {
         return false;
     }
-    float phase = life->time * (i == 2 ? 1.1f : .83f) + i * 2.2f;
-    int bend = (int)((i == 2 ? 12 : 7) * sinf(phase) + 3 * sinf(1.7f * phase) + life->brush[i]);
+    int bend = life->leaf_bend[i] + (int)lroundf(life->brush[i]);
     *pose = (LifePose){.sprite = s, .palette = grass_palettes[pal_scene(scene)],
                        .left = p.x - s->w / 2, .top = p.y - s->h,
-                       .facing = i == 1 ? -1 : 1, .bend = abs(bend) <= 1 ? 0 : bend};
+                       .facing = i == 1 ? -1 : 1, .bend = bend, .twist = life->leaf_twist[i]};
     return true;
 }
 
@@ -319,8 +380,8 @@ static ShoalFootprint footprint(const LifePose *p, unsigned scene)
 {
     const LifeSprite *s = p->sprite;
     int shift = p->bend * (s->h - 1) * (s->h - 1) / (s->h * s->h);
-    int left = p->left + (shift < 0 ? shift : 0);
-    int right = p->left + s->w + (shift > 0 ? shift : 0);
+    int left = p->left + (shift < 0 ? shift : 0) - abs(p->twist);
+    int right = p->left + s->w + (shift > 0 ? shift : 0) + abs(p->twist);
     int tilt = s->w / 2 * abs(p->slope) / 256;
     int top = p->top - tilt, bottom = p->top + s->h + tilt;
     unsigned shadow_offset = 0;
@@ -334,7 +395,7 @@ static ShoalFootprint footprint(const LifePose *p, unsigned scene)
     }
     uint32_t key = (unsigned)p->frame | ((unsigned)(p->facing < 0) << 3) |
                    ((unsigned)(p->bend + 32) << 4) | ((unsigned)(p->slope + 256) << 10) |
-                   (shadow_offset << 20) | (scene << 26);
+                   (shadow_offset << 20) | (scene << 26) | ((unsigned)(p->twist + 4) << 28);
     return (ShoalFootprint){(int16_t)left, (int16_t)top, (int16_t)(right - left),
                             (int16_t)(bottom - top), key};
 }
@@ -430,7 +491,7 @@ void shoal_life_draw_3d(const ShoalLife *life, int scene, const uint16_t *plate,
             }
             pal = pc->pal;
         }
-        sprite(&clip, p.sprite, pal, p.left, p.top, p.facing, p.bend, p.slope);
+        sprite(&clip, p.sprite, pal, p.left, p.top, p.facing, p.bend, p.twist, p.slope);
     }
 }
 

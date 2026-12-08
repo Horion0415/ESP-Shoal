@@ -71,6 +71,46 @@ static int wave(unsigned t)
     return sine[t & 255];
 }
 
+void shoal_water_bind_current(Shoal *s, const ShoalAssets *assets)
+{
+    ShoalLife *life = &s->life;
+    int scene = s->scene;
+    life->current_scene = -1;
+    if (scene >= 0 && scene < assets->scene_count && assets->scenes[scene].spec) {
+        life->current_scene = (int8_t)scene;
+        life->current_vx = assets->scenes[scene].spec->optics.current_vx;
+    }
+}
+
+void shoal_water_step_current(Shoal *s, float dt)
+{
+    ShoalLife *life = &s->life;
+    int vx = life->current_scene == s->scene ? life->current_vx : shoal_optics_preset(s->scene)->current_vx;
+    float target = (float)vx * s->current_scale;
+    float previous = life->current_speed;
+    // Integrate displacement: changing the pump cannot relocate an existing particle.
+    life->current_speed += (target - previous) * (2.5f * dt / (1.f + 2.5f * dt));
+    life->current_travel += .5f * (life->current_speed + previous) * dt;
+    // All depth weights are integer eighths, so the field repeats after eight tank widths.
+    const float period = 8.f * SHOAL_WIDTH;
+    if (life->current_travel >= period) life->current_travel -= period;
+    if (life->current_travel < 0.f) life->current_travel += period;
+
+    unsigned tick = (unsigned)(uint64_t)(s->time * 12.);
+    if (dt > 0.f && life->mote_tick == tick) return;
+    life->mote_tick = tick;
+    for (int i = 0; i < SHOAL_MOTES; ++i) {
+        unsigned p = (unsigned)i * 97u + tick * (2u + (unsigned)i % 3u);
+        int weight = 4 + (i * 3) % 7;
+        int horizontal = (int)((31 + i * 389) % SHOAL_WIDTH +
+                         life->current_travel * (weight * .125f) + wave(p) * (2.f / 128.f));
+        int y = 66 + (i * 137) % 438 + (wave(p / 2u + i * 29u) * (3 + i % 4)) / 128;
+        // Wrap only at the glass edge.
+        s->motes[i].x = (int16_t)((unsigned)(horizontal + SHOAL_WIDTH) % SHOAL_WIDTH);
+        s->motes[i].y = (int16_t)y;
+    }
+}
+
 // A damped disturbance reaches nearby leaves and illuminated surfaces at different times.
 static int ripple_at(const Shoal *s, int x, int y)
 {

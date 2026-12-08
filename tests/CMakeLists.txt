@@ -17,6 +17,11 @@ target_link_libraries(v2_pack_test PRIVATE shoal_core)
 add_test(NAME v2_pack COMMAND v2_pack_test)
 set_tests_properties(v2_pack PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+add_executable(water_current_test water_current.c)
+target_link_libraries(water_current_test PRIVATE shoal_core)
+add_test(NAME water_current COMMAND water_current_test)
+set_tests_properties(water_current PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
 find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME studio_export COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_export.py")

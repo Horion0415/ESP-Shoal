@@ -27,7 +27,10 @@ typedef struct {
     ShoalShrimp shrimp[SHOAL_SHRIMP];
     ShoalSnail snail[SHOAL_SNAILS];
     uint32_t rng;
-    float time, brush[3];
+    float time, brush[3], brush_velocity[3];
+    float current_speed, current_travel;
+    uint32_t mote_tick;
+    int8_t current_scene, current_vx, leaf_bend[3], leaf_twist[3];
     int scene;
 } ShoalLife;
 
