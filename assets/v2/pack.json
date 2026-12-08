@@ -1,0 +1,280 @@
+{
+  "version": 2,
+  "habitats": [
+    {
+      "id": "wood",
+      "label": "WOOD",
+      "dir": "habitats/wood",
+      "marine": false
+    },
+    {
+      "id": "river",
+      "label": "RIVER",
+      "dir": "habitats/river",
+      "marine": false
+    },
+    {
+      "id": "blackwater",
+      "label": "AMBER",
+      "dir": "habitats/blackwater",
+      "marine": false
+    },
+    {
+      "id": "reef",
+      "label": "REEF",
+      "dir": "habitats/reef",
+      "marine": true
+    }
+  ],
+  "species": [
+    {
+      "id": "neon-tetra",
+      "name": "NEON",
+      "file": "species/neon-tetra.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 447909
+    },
+    {
+      "id": "bronze-cory",
+      "name": "BRONZE",
+      "file": "species/bronze-cory.sh5",
+      "marine": false,
+      "bottom": true,
+      "bytes": 481417
+    },
+    {
+      "id": "cherry-barb",
+      "name": "CHERRY",
+      "file": "species/cherry-barb.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 481676
+    },
+    {
+      "id": "harlequin",
+      "name": "RASBORA",
+      "file": "species/harlequin.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 491378
+    },
+    {
+      "id": "honey-gourami",
+      "name": "HONEY",
+      "file": "species/honey-gourami.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 417388
+    },
+    {
+      "id": "panda-cory",
+      "name": "PANDA",
+      "file": "species/panda-cory.sh5",
+      "marine": false,
+      "bottom": true,
+      "bytes": 503691
+    },
+    {
+      "id": "discus",
+      "name": "DISCUS",
+      "file": "species/discus.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 1019790
+    },
+    {
+      "id": "angelfish",
+      "name": "ANGEL",
+      "file": "species/angelfish.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 1010722
+    },
+    {
+      "id": "betta",
+      "name": "BETTA",
+      "file": "species/betta.sh5",
+      "marine": false,
+      "bottom": false,
+      "bytes": 974410
+    },
+    {
+      "id": "pleco",
+      "name": "PLECO",
+      "file": "species/pleco.sh5",
+      "marine": false,
+      "bottom": true,
+      "bytes": 762400
+    },
+    {
+      "id": "clownfish",
+      "name": "CLOWN",
+      "file": "species/clownfish.sh5",
+      "marine": true,
+      "bottom": false,
+      "bytes": 644942
+    },
+    {
+      "id": "blue-tang",
+      "name": "BTANG",
+      "file": "species/blue-tang.sh5",
+      "marine": true,
+      "bottom": false,
+      "bytes": 852868
+    },
+    {
+      "id": "yellow-tang",
+      "name": "YTANG",
+      "file": "species/yellow-tang.sh5",
+      "marine": true,
+      "bottom": false,
+      "bytes": 874820
+    },
+    {
+      "id": "anthias",
+      "name": "ANTHIAS",
+      "file": "species/anthias.sh5",
+      "marine": true,
+      "bottom": false,
+      "bytes": 619012
+    }
+  ],
+  "stocks": [
+    {
+      "name": "MIXED",
+      "members": [
+        0,
+        3,
+        2,
+        0,
+        5,
+        4,
+        3,
+        2
+      ],
+      "bottom": 1,
+      "marine": false
+    },
+    {
+      "name": "EXOTIC",
+      "members": [
+        6,
+        7,
+        0,
+        0,
+        3,
+        2,
+        8,
+        5
+      ],
+      "bottom": 9,
+      "marine": false
+    },
+    {
+      "name": "DISCUS",
+      "members": [
+        6,
+        6,
+        0,
+        0,
+        0,
+        5
+      ],
+      "bottom": 9,
+      "marine": false
+    },
+    {
+      "name": "BETTA",
+      "members": [
+        8,
+        3,
+        3,
+        2,
+        0,
+        5
+      ],
+      "bottom": 9,
+      "marine": false
+    },
+    {
+      "name": "NEON",
+      "members": [
+        0
+      ],
+      "bottom": 5,
+      "marine": false
+    },
+    {
+      "name": "CHERRY",
+      "members": [
+        2
+      ],
+      "bottom": 1,
+      "marine": false
+    },
+    {
+      "name": "RASBORA",
+      "members": [
+        3
+      ],
+      "bottom": 5,
+      "marine": false
+    },
+    {
+      "name": "HONEY",
+      "members": [
+        4,
+        3,
+        3
+      ],
+      "bottom": 1,
+      "marine": false
+    },
+    {
+      "name": "BRONZE",
+      "members": [
+        1,
+        3
+      ],
+      "bottom": 1,
+      "marine": false
+    },
+    {
+      "name": "PANDA",
+      "members": [
+        5,
+        0
+      ],
+      "bottom": 5,
+      "marine": false
+    },
+    {
+      "name": "REEF",
+      "members": [
+        10,
+        10,
+        11,
+        12,
+        13,
+        13,
+        13,
+        12
+      ],
+      "bottom": 10,
+      "marine": true
+    },
+    {
+      "name": "TANGS",
+      "members": [
+        11,
+        12,
+        13,
+        13,
+        10
+      ],
+      "bottom": 10,
+      "marine": true
+    }
+  ]
+}

@@ -9,7 +9,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets/fauna"
-# Input, native bounding box, swim phases. Transparent margins allow the limbs to move.
+# Input, native bounding box, swim phases. Transparent margins allow limbs/tentacles to move.
 MODELS = [
     ("java-fern", 63, 77, 4),
     ("bamboo-shrimp", 63, 30, 4),
@@ -18,6 +18,10 @@ MODELS = [
     ("musk-turtle-oblique", 89, 55, 6),
     ("musk-turtle-front", 65, 53, 6),
     ("bull-shark", 173, 68, 8),
+    # Marine coral reef wildlife
+    ("anemone", 92, 86, 6),
+    ("jellyfish", 64, 108, 8),
+    ("stingray", 156, 98, 8),
 ]
 
 
@@ -75,13 +79,33 @@ def deform(image, name, width, height, phase):
         foot = smooth((v - 0.65) / 0.24)
         du += 0.043 * foot * np.sin(phase + 5 * u)
         dv += 0.072 * smooth((u - 0.72) / 0.24) * swing
+    elif name == "anemone":
+        # Lush bubble-tip tentacles sway organically in reef surge; base stays anchored.
+        crown = smooth((0.86 - v) / 0.72)
+        du += crown * (0.055 * np.sin(phase + 4.2 * u + 2.5 * v) + 0.025 * swing)
+        dv += crown * (0.026 * np.cos(phase + 5.0 * u))
+    elif name == "jellyfish":
+        # Pulsing bell contraction (top 40%) + trailing undulating ribbon tentacles (bottom 60%)
+        bell = smooth((0.44 - v) / 0.36)
+        pulse = math.sin(phase)
+        du += bell * (u - 0.5) * 0.14 * pulse
+        dv += bell * (v - 0.22) * (-0.09 * pulse)
+        tent = smooth((v - 0.34) / 0.55)
+        du += tent * (0.068 * np.sin(phase - 6.5 * v + 2.2 * u))
+        dv += tent * (0.022 * np.cos(phase - 4.0 * v))
+    elif name == "stingray":
+        # Graceful flying-wing sinusoidal undulation along disc margin + trailing tail wave
+        wing = smooth((0.88 - u) / 0.65)
+        dv += wing * (0.055 * np.sin(phase - 5.2 * u) * (0.4 + 0.6 * np.abs(v - 0.45)))
+        tail = smooth((0.36 - u) / 0.34) * smooth((v - 0.48) / 0.35)
+        du += tail * 0.036 * np.sin(phase + 3.0 * v)
+        dv += tail * 0.042 * np.cos(phase + 2.6 * u)
     else:
         tip = (1 - v) ** 1.7
         du += tip * (0.059 * np.sin(phase + 2.8 * u) + 0.023 * np.cos(phase + 6 * u))
         dv += 0.013 * tip * np.sin(phase + 5 * u)
 
-    # A small transparent guard fits the longest foot and fin stroke.
-    u = (u - 0.5 - du) * 1.075 + 0.5
+    u = (u - 0.5 - du) * 1.08 + 0.5
     v = (v - 0.5 - dv) * 1.10 + 0.5
     sy, sx = premul.shape[:2]
     ax, ay = u * (sx - 1), v * (sy - 1)
@@ -108,8 +132,7 @@ def array(f, ctype, name, values):
 
 def swatch_for(source):
     a = np.asarray(source)
-    colors = a[:, :, :3][a[:, :, 3] > 100]
-    # The source pixels alone own the palette; transparent black is excluded.
+    colors = a[:, :, :3][a[:, :, 3] > 60]
     return Image.fromarray(
         colors[:: max(1, len(colors) // 40000)].reshape((-1, 1, 3))
     ).quantize(256)
@@ -121,7 +144,12 @@ def palette_for(f, swatch, name, model):
     fog = [[38, 88, 66], [92, 155, 171], [79, 58, 32]]
     for s in range(3):
         for far in range(2):
-            air = 0.29 if model == "bull-shark" else (0.19 if far else 0.045)
+            if model == "jellyfish":
+                air = 0.08 if far else 0.02
+            elif model in ("bull-shark", "stingray"):
+                air = 0.28 if far else 0.14
+            else:
+                air = 0.19 if far else 0.045
             color = (
                 np.clip(rgb * gains[s] * (1 - air) + np.array(fog[s]) * air, 0, 255)
                 .round()
