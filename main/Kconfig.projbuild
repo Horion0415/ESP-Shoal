@@ -6,7 +6,9 @@ menu "ESP-Shoal"
             SD-card mode loads the four habitats, 18 species and their lighting
             data from /sdcard/shoal/. P4 caches assets in PSRAM and S31
             loads the active habitat and stock on demand.
-            Flash mode embeds the stock 3 habitats and 6-species atlas inside flash.
+            Flash mode embeds three habitats and the six-species atlas. On
+            16 MiB boards, append sdkconfig.flash to SDKCONFIG_DEFAULTS when
+            creating a fresh configuration to select the 9 MiB factory slot.
         config SHOAL_ASSETS_SDCARD
             bool "microSD card (/sdcard/shoal) with lean firmware (recommended)"
         config SHOAL_ASSETS_FLASH
