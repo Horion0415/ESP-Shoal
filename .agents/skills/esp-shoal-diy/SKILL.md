@@ -1,12 +1,28 @@
 ---
 name: esp-shoal-diy
-description: Customize ESP-Shoal fish, habitats and aquarium behavior, preview changes in Studio, or export an artwork pack to microSD.
+description: Customize an ESP-Shoal aquarium in GSP Studio. Use for composing schools, making shareable fish or habitat packs, and changing swimming, feeding or wildlife interactions in the shared simulation.
 ---
 
 # ESP-Shoal DIY
 
-Run commands from the repository root.
+Run commands from the ESP-Shoal repository root. Choose the workflow that produces what the user wants to keep.
 
-1. For artwork or species traits, follow the [asset guide](../../../assets/README.md). For movement, feeding or habitat interactions, edit the relevant module in [shoal_core](../../../components/shoal_core/).
-2. Launch `python3 simulator/run.py`. Select the affected habitat and stock. Track one fish at normal speed, then use pause and single-step to inspect a turn, contact or bite.
-3. Run `python3 simulator/run.py --prepare` for pack changes and the [host tests](../../../docs/porting.md) for behavior changes. Use Studio’s SD export for artwork or the [porting guide](../../../docs/porting.md) for firmware.
+| Desired result | Workflow |
+| --- | --- |
+| A personal tank with existing fish and scenery | Launch `python3 simulator/run.py`. Choose a habitat and stock, then use the species picker and roster to add or remove fish. Adjust light and current. Under **SD / DIY**, save the tank. Load restores the roster and settings from `aquarium.sav` in the selected pack directory. |
+| A school preset, a new fish or a custom background others can use | Follow the [pack recipes](references/packs.md). Edit the catalog or source artwork, rebuild the affected resources, then select **Reload** in Studio. |
+| A different reaction to food, plants, current or touch | Follow the [interaction recipe](references/interactions.md). The native simulation serves Studio and the device. Restart Studio to build and load C changes. |
+
+## Check the result
+
+Select the edited stock or species. Track one fish in the roster at normal speed, then pause and single-step through a turn or bite. For a scene change, switch away and back. The debug panel shows depth, substrate, draw time and refreshed area.
+
+For a repeatable feeding and scene-switch capture, use an unused report directory. The [scenario](../../../simulator/scenarios/feeding.json) shows the tap coordinates, waits and screenshots to adapt for another interaction.
+
+```sh
+python3 simulator/run.py --port 0 --seed 42 --scenario simulator/scenarios/feeding.json --report-dir reports/diy-feeding
+```
+
+Inspect the screenshots for the intended change. The bundled scenario asserts canvas visibility. For a pack elsewhere, add `--assets-dir PATH` to the Studio command.
+
+**Export SD Pack** writes `pack.bin` directly inside the destination. Select a new or empty `shoal` directory at the card root, or leave the field blank for a local export. The card should contain `/shoal/pack.bin`. Studio keeps personal saves out of artwork exports. For native code changes on a device, follow the [porting guide](../../../docs/porting.md).

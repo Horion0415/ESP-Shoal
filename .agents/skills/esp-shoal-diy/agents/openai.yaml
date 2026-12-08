@@ -1,4 +1,4 @@
 interface:
   display_name: "ESP-Shoal DIY"
-  short_description: "Customize and preview a native ESP-Shoal aquarium"
-  default_prompt: "Use $esp-shoal-diy to customize an aquarium and preview it in the GSP simulator."
+  short_description: "Build fish packs and tune aquarium behavior in GSP Studio"
+  default_prompt: "Use $esp-shoal-diy to make a selectable freshwater school with neon tetras, cherry barbs and a panda cory, then preview it in Studio."

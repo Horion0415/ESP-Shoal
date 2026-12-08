@@ -20,7 +20,7 @@ Click the water to feed the fish, drag to lure them, or switch to **Knock** and 
 
 - **Artwork and behavior.** Edit a fish or habitat, rebuild the pack and preview it in Studio. [Asset guide](assets/README.md)
 - **Hardware.** Use the shared simulation with your display, touch and storage drivers. ESP32-P4 and ESP32-S31 are the included reference ports. [Porting guide](docs/porting.md)
-- **Agent-assisted DIY.** The repository includes a [DIY skill](.agents/skills/esp-shoal-diy/SKILL.md).
+- **Agent-assisted DIY.** Open this checkout in Codex and try `$esp-shoal-diy Make a freshwater preset with neon tetras, cherry barbs and a panda cory. Preview it in Studio.` [DIY skill and recipes](.agents/skills/esp-shoal-diy/SKILL.md)
 
 ## License
 
