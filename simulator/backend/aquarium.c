@@ -8,6 +8,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,7 @@
 #include <time.h>
 
 static Shoal world;
-static ShoalPack pack;
+static ShoalPack *pack;
 static ShoalDamage damage;
 static ShoalRect changes[SHOAL_DAMAGE_MAX];
 static unsigned change_count;
@@ -36,7 +37,10 @@ static double ema_draw_ms;
 static unsigned last_dirty_count;
 static double last_dirty_pct;
 static uint64_t last_state_write_ms;
-static const char *ctrl_path;
+static FILE *control;
+static unsigned file_sequence;
+static const char *file_action = "";
+static bool file_ok;
 static const char *state_path;
 
 static double monotonic_ms(void)
@@ -48,10 +52,10 @@ static double monotonic_ms(void)
 
 static void sync_pack_for_world(void)
 {
-    shoal_pack_select_scene(&pack, world.scene);
-    shoal_bind_assets(&world, &pack.assets);
-    shoal_pack_sync_species(&pack, &world);
-    shoal_pack_update_lighting(&pack, &world, 0);
+    shoal_pack_select_scene(pack, world.scene);
+    shoal_bind_assets(&world, &pack->assets);
+    shoal_pack_sync_species(pack, &world);
+    shoal_pack_update_lighting(pack, &world, 0);
 }
 
 static void draw(const esp_gsp_canvas_surface_t *s, void *ctx)
@@ -64,14 +68,14 @@ static void draw(const esp_gsp_canvas_surface_t *s, void *ctx)
     int stride = (int)(s->stride_bytes / sizeof(*pixels));
     size_t drawn_px = 0;
     if (!change_count || s->x || s->y || s->width != SHOAL_WIDTH || s->height != SHOAL_HEIGHT) {
-        shoal_render(&world, &pack.assets, pixels, stride, s->x, s->y, s->width, s->height);
+        shoal_render(&world, &pack->assets, pixels, stride, s->x, s->y, s->width, s->height);
         drawn_px = (size_t)s->width * s->height;
         last_dirty_count = 1;
     } else {
         last_dirty_count = change_count;
         for (unsigned i = 0; i < change_count; ++i) {
             ShoalRect r = changes[i];
-            shoal_render(&world, &pack.assets, pixels + r.y * stride + r.x, stride, r.x, r.y, r.w, r.h);
+            shoal_render(&world, &pack->assets, pixels + r.y * stride + r.x, stride, r.x, r.y, r.w, r.h);
             drawn_px += (size_t)r.w * r.h;
         }
     }
@@ -115,12 +119,39 @@ static void pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool down, void *
     pressed = down;
 }
 
+static bool reload_assets(void)
+{
+    ShoalPack *candidate = calloc(1, sizeof(*candidate));
+    if (!candidate)
+        return false;
+    bool ok = aquarium_assets_load(candidate) &&
+              world.scene < candidate->habitat_count && world.stock < candidate->stock_count;
+    for (unsigned i = 0; ok && i < world.count; ++i)
+        ok = (unsigned)world.fish[i].species < (unsigned)candidate->species_count;
+    if (ok)
+        ok = shoal_pack_select_scene(candidate, world.scene) && shoal_pack_sync_species(candidate, &world);
+    if (ok) {
+        ShoalPack *old = pack;
+        pack = candidate;
+        candidate = old;
+    }
+    aquarium_assets_release(candidate);
+    free(candidate);
+    shoal_pack_activate_catalog(pack);
+    if (ok) {
+        sync_pack_for_world();
+        damage.initialized = false;
+    }
+    return ok;
+}
+
 static void apply_command(const char *line)
 {
     char cmd[32] = {0};
     double a = 0, b = 0, c = 0;
     int n = sscanf(line, "%31s %lf %lf %lf", cmd, &a, &b, &c);
-    if (n < 1)
+    if (n < 1 || !isfinite(a) || !isfinite(b) || !isfinite(c) ||
+        fabs(a) > INT_MAX || fabs(b) > INT_MAX || fabs(c) > INT_MAX)
         return;
 
     if (!strcmp(cmd, "scene") && n >= 2) {
@@ -136,12 +167,12 @@ static void apply_command(const char *line)
         world.food_kind = (uint8_t)(((int)a % SHOAL_FOOD_KINDS + SHOAL_FOOD_KINDS) % SHOAL_FOOD_KINDS);
     } else if (!strcmp(cmd, "light") && n >= 2) {
         world.light_mode = (ShoalLightMode)(((int)a % SHOAL_LIGHT_MODES + SHOAL_LIGHT_MODES) % SHOAL_LIGHT_MODES);
-        shoal_pack_update_lighting(&pack, &world, 0);
+        shoal_pack_update_lighting(pack, &world, 0);
         damage.initialized = false;
     } else if (!strcmp(cmd, "day_phase") && n >= 2) {
         world.day_phase = (float)fmax(0.0, fmin(0.999, a));
         world.light_mode = SHOAL_LIGHT_AUTO;
-        shoal_pack_update_lighting(&pack, &world, 0);
+        shoal_pack_update_lighting(pack, &world, 0);
         damage.initialized = false;
     } else if (!strcmp(cmd, "current") && n >= 2) {
         world.current_scale = (float)fmax(0.0, fmin(2.5, a));
@@ -171,11 +202,13 @@ static void apply_command(const char *line)
         time_scale = (float)fmax(0.1, fmin(4.0, a));
     } else if (!strcmp(cmd, "step")) {
         paused = true;
-        step_once += (n >= 2 && a > 1) ? (int)a : 1;
+        int steps = (n >= 2 && a > 1) ? (int)a : 1;
+        if (steps <= INT_MAX - step_once)
+            step_once += steps;
     } else if (!strcmp(cmd, "spawn") && n >= 2) {
         if (shoal_spawn_fish(&world, (int)a))
             sync_pack_for_world();
-    } else if (!strcmp(cmd, "remove") && n >= 2) {
+    } else if (!strcmp(cmd, "remove") && n >= 2 && a >= 0 && a < world.count) {
         shoal_remove_fish(&world, (unsigned)a);
     } else if (!strcmp(cmd, "feed") && n >= 3) {
         ShoalFoodKind k = n >= 4 ? (ShoalFoodKind)((int)c % SHOAL_FOOD_KINDS) : (ShoalFoodKind)world.food_kind;
@@ -189,38 +222,38 @@ static void apply_command(const char *line)
     } else if (!strcmp(cmd, "breed")) {
         shoal_trigger_breed(&world);
     } else if (!strcmp(cmd, "save")) {
-        shoal_pack_save_state(&pack, &world);
+        file_action = "save";
+        file_ok = shoal_pack_save_state(pack, &world);
+        ++file_sequence;
     } else if (!strcmp(cmd, "load")) {
-        if (shoal_pack_load_state(&pack, &world)) {
+        file_action = "load";
+        file_ok = shoal_pack_load_state(pack, &world);
+        ++file_sequence;
+        if (file_ok) {
             sync_pack_for_world();
             damage.initialized = false;
         }
     } else if (!strcmp(cmd, "reload")) {
-        ShoalPack fresh = {0};
-        if (aquarium_assets_load(&fresh)) {
-            aquarium_assets_release(&pack);
-            pack = fresh;
-            shoal_bind_assets(&world, &pack.assets);
-            sync_pack_for_world();
-            damage.initialized = false;
-        }
+        file_action = "reload";
+        file_ok = reload_assets();
+        ++file_sequence;
     }
 }
 
 static void poll_control_file(void)
 {
-    if (!ctrl_path)
+    if (!control)
         return;
-    FILE *f = fopen(ctrl_path, "rb");
-    if (!f)
-        return;
-    char buf[1024];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    remove(ctrl_path);
-    buf[n] = '\0';
-    char *saveptr = NULL;
-    for (char *line = strtok_r(buf, "\r\n", &saveptr); line; line = strtok_r(NULL, "\r\n", &saveptr)) {
+    clearerr(control);
+    char line[512];
+    for (unsigned i = 0; i < 64; ++i) {
+        fpos_t start;
+        if (fgetpos(control, &start) || !fgets(line, sizeof(line), control))
+            break;
+        if (!strchr(line, '\n')) {
+            fsetpos(control, &start);
+            break;
+        }
         apply_command(line);
     }
 }
@@ -240,6 +273,7 @@ static void write_state_snapshot(uint64_t now)
             "\"mode\":%d,\"food_kind\":%u,\"light_mode\":%d,\"day_phase\":%.4f,"
             "\"current_scale\":%.2f,\"diffuser_on\":%s,\"algae_enabled\":%s,"
             "\"hud_hidden\":%s,\"debug_overlay\":%u,\"paused\":%s,\"time_scale\":%.2f,"
+            "\"file_sequence\":%u,\"file_action\":\"%s\",\"file_ok\":%s,"
             "\"cam_x\":%.3f,\"parallax_auto\":%s,\"diorama_3d\":%s,"
             "\"meals\":%u,\"count\":%u,\"species_count\":%d,\"nest_stage\":%d,"
             "\"visitor_active\":%s,\"sifts\":%u,\"algae_cleaned\":%u,"
@@ -249,6 +283,7 @@ static void write_state_snapshot(uint64_t now)
             world.current_scale, world.diffuser_on ? "true" : "false",
             world.algae_enabled ? "true" : "false", world.hud_hidden ? "true" : "false",
             (unsigned)world.debug_overlay, paused ? "true" : "false", time_scale,
+            file_sequence, file_action, file_ok ? "true" : "false",
             world.cam_x, world.parallax_auto ? "true" : "false",
             world.diorama_3d ? "true" : "false",
             world.meals, world.count, world.species_count,
@@ -256,11 +291,13 @@ static void write_state_snapshot(uint64_t now)
             world.fauna.shark_age >= 0 ? "true" : "false",
             world.ecology.sifts, world.ecology.algae_cleaned,
             ema_draw_ms, last_dirty_count, last_dirty_pct,
-            pack.loaded_v2 ? "true" : "false");
+            pack->loaded_v2 ? "true" : "false");
     for (unsigned i = 0; i < world.count; ++i) {
         const ShoalFish *fi = &world.fish[i];
+        int x, y;
+        shoal_fish_screen_position(&world, fi, &x, &y);
         fprintf(f, "%s{\"i\":%u,\"sp\":%d,\"x\":%d,\"y\":%d,\"z\":%d,\"sz\":%.2f,\"st\":%u}",
-                i ? "," : "", i, fi->species, (int)fi->x, (int)(fi->y + fi->z * 0.12f),
+                i ? "," : "", i, fi->species, x, y,
                 (int)fi->z, fi->size, (unsigned)fi->state);
     }
     fputs("]}\n", f);
@@ -291,13 +328,13 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         step_once--;
     }
 
-    // Smooth incremental circadian plate re-grading when in AUTO mode (30 rows/tick = 0 stutter!)
-    bool lit_changed = shoal_pack_update_lighting(&pack, &world, 40);
+    // Spread automatic lighting updates across ticks.
+    bool lit_changed = shoal_pack_update_lighting(pack, &world, 40);
     if (lit_changed)
         damage.initialized = false;
 
     bool pending = change_count != 0;
-    change_count = shoal_damage_update(&damage, &world, &pack.assets, changes);
+    change_count = shoal_damage_update(&damage, &world, &pack->assets, changes);
     if (pending) {
         change_count = 1;
         changes[0] = (ShoalRect){0, 0, SHOAL_WIDTH, SHOAL_HEIGHT};
@@ -312,11 +349,19 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
 
 esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
 {
-    if (!aquarium_assets_load(&pack))
+    pack = calloc(1, sizeof(*pack));
+    if (!pack || !aquarium_assets_load(pack)) {
+        free(pack);
+        pack = NULL;
         return ESP_GSP_FAIL;
+    }
     damage = (ShoalDamage){0};
     change_count = 0;
-    ctrl_path = getenv("SHOAL_CTRL_FILE");
+    const char *ctrl_path = getenv("SHOAL_CTRL_FILE");
+    control = ctrl_path ? fopen(ctrl_path, "rb") : NULL;
+    if (ctrl_path && !control)
+        return ESP_GSP_FAIL;
+    file_sequence = 0;
     state_path = getenv("SHOAL_STATE_FILE");
     paused = false;
     step_once = 0;
@@ -329,12 +374,12 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     const char *school_size = getenv("SHOAL_SCHOOL_SIZE");
     if (school_size)
         config.school_size = atoi(school_size);
-    else if (pack.loaded_v2)
+    else if (pack->loaded_v2)
         config.school_size = 9; // Showcase a vibrant 10-fish v2 ecosystem by default!
 
     shoal_init(&world, seed ? (uint32_t)strtoul(seed, NULL, 0) : 0x53484f41u, &config);
-    shoal_bind_assets(&world, &pack.assets);
-    if (pack.loaded_v2) {
+    shoal_bind_assets(&world, &pack->assets);
+    if (pack->loaded_v2) {
         // Default to EXOTIC Showcase (Discus, Angelfish, Betta, Tetras, Rasbora, Pleco) on Wood!
         shoal_set_stock(&world, 1);
     }
@@ -359,7 +404,7 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     int period_ms = fps && atoi(fps) == 30 ? 33 : 16;
     timer = esp_gsp_timer_create(ui, period_ms, tick, NULL);
     fprintf(stderr, "ESP-Shoal: GSP canvas 1024x600, %u fish, %s, seed 0x%08x\n",
-            world.count, pack.loaded_v2 ? "v2-pack" : "v1-legacy",
+            world.count, pack->loaded_v2 ? "v2-pack" : "v1-legacy",
             seed ? (uint32_t)strtoul(seed, NULL, 0) : 0x53484f41u);
     if (!timer)
         return ESP_GSP_ERR_NO_MEM;
@@ -380,6 +425,13 @@ void gsp_bridge_app_deinit(esp_gsp_handle_t ui)
         esp_gsp_timer_delete(ui, timer);
     esp_gsp_set_pointer_observer(ui, NULL, NULL);
     esp_gsp_canvas_stop(ui, GSP_AQUARIUM_BIND_HABITAT);
-    aquarium_assets_release(&pack);
+    if (control)
+        fclose(control);
+    control = NULL;
+    if (pack) {
+        aquarium_assets_release(pack);
+        free(pack);
+        pack = NULL;
+    }
     timer = NULL;
 }

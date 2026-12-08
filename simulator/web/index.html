@@ -224,6 +224,7 @@
                 <button id="btn-load">恢复鱼缸存档</button>
                 <button id="btn-reload">热重载素材包</button>
               </div>
+              <output id="file-status" aria-live="polite"></output>
               <p class="small-note" id="pack-summary">正在读取资源包信息...</p>
             </div>
             <div class="ctrl-card wide">
@@ -232,7 +233,7 @@
                 <input
                   id="sd-target"
                   type="text"
-                  placeholder="留空导出到 exports/sdcard/shoal，或填入已挂载 SD 卡路径如 /media/user/SD/shoal"
+                  placeholder="留空创建导出副本，或填入新目录或空目录，如 /media/user/SD/shoal"
                 />
                 <button id="btn-export-sd" class="primary">导出 SD 卡资源包</button>
               </div>

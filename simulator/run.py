@@ -6,7 +6,6 @@ import argparse
 import functools
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -18,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from gsp_session import Backend, open_session
+from sd_export import export_pack
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,7 +30,7 @@ def default_assets_dir():
 class StudioHandler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # Keep terminal clean unless debugging API errors
-        if args and str(args[1]).startswith(("4", "5")):
+        if len(args) >= 2 and str(args[1]).startswith(("4", "5")):
             super().log_message(fmt, *args)
 
     def _send_json(self, payload, status=200):
@@ -101,18 +101,29 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlsplit(self.path)
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(min(length, 65536)) if length > 0 else b"{}"
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host", "")
+        if host != f"127.0.0.1:{self.server.server_port}" and host != f"localhost:{self.server.server_port}":
+            self._send_json({"ok": False, "error": "Use the local Studio URL."}, status=403)
+            return
+        if origin and origin != "http://" + host:
+            self._send_json({"ok": False, "error": "Foreign origin."}, status=403)
+            return
         try:
-            body = json.loads(raw.decode("utf-8"))
-        except Exception:
-            self._send_json({"ok": False, "error": "invalid json"}, status=400)
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, UnicodeError):
+            self._send_json({"ok": False, "error": "Expected a JSON object."}, status=400)
             return
 
         if parsed.path == "/api/cmd":
-            cmd = str(body.get("cmd", "")).strip()
-            if not cmd or len(cmd) > 256:
-                self._send_json({"ok": False, "error": "missing command"}, status=400)
+            cmd = body.get("cmd")
+            if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 256 or not cmd.isascii() or not cmd.isprintable():
+                self._send_json({"ok": False, "error": "Expected one Studio command."}, status=400)
                 return
             with self.server.ctrl_lock:
                 with open(self.server.ctrl_file, "a", encoding="utf-8") as fh:
@@ -121,21 +132,21 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/export-sd":
-            target_str = str(body.get("target", "")).strip()
-            dest = Path(target_str).expanduser() if target_str else (ROOT / "exports/sdcard/shoal")
+            target = body.get("target", "")
+            if not isinstance(target, str):
+                self._send_json({"ok": False, "error": "Expected a directory name."}, status=400)
+                return
             try:
-                if dest.exists():
-                    shutil.rmtree(dest)
-                shutil.copytree(self.server.assets_dir, dest)
-                total = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
+                with self.server.export_lock:
+                    dest, total = export_pack(self.server.assets_dir, target.strip(), self.server.checker, ROOT / "exports")
                 self._send_json({
                     "ok": True,
                     "path": str(dest.resolve()),
                     "bytes": total,
                     "hint": "Copy this 'shoal' directory to the root of your FAT32 microSD card (/sdcard/shoal).",
                 })
-            except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, status=500)
+            except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
             return
 
         self._send_json({"ok": False, "error": "not found"}, status=404)
@@ -147,9 +158,9 @@ def host(args):
     if args.school_size is not None:
         env["SHOAL_SCHOOL_SIZE"] = str(args.school_size)
     manifest = backend.build()
+    binary = Path(manifest["executable"])
+    checker = binary.with_name("aquarium_check_assets" + binary.suffix)
     if args.prepare or args.scenario:
-        binary = Path(manifest["executable"])
-        checker = binary.with_name("aquarium_check_assets" + binary.suffix)
         subprocess.run([checker], cwd=args.assets_dir, check=True)
     if args.prepare:
         return
@@ -168,6 +179,7 @@ def host(args):
 
     with tempfile.TemporaryDirectory(prefix="shoal-studio-") as ipc_dir:
         ctrl_file = Path(ipc_dir) / "ctrl.txt"
+        ctrl_file.touch()
         state_file = Path(ipc_dir) / "state.json"
         env["SHOAL_CTRL_FILE"] = str(ctrl_file)
         env["SHOAL_STATE_FILE"] = str(state_file)
@@ -190,6 +202,8 @@ def host(args):
             server.state_file = state_file
             server.assets_dir = args.assets_dir
             server.ctrl_lock = threading.Lock()
+            server.export_lock = threading.Lock()
+            server.checker = checker
             url = f"http://127.0.0.1:{server.server_port}/?" + urlencode(
                 {"ws": server.ws_url}
             )

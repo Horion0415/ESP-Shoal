@@ -84,6 +84,7 @@ let trackedFish = -1;
 let showDirty = false;
 let manifest = null;
 let latestState = null;
+let fileSequence = 0;
 let pointerDown = false;
 
 async function sendCmd(cmd) {
@@ -394,10 +395,7 @@ byId("lens-unlock").onclick = () => {
 // DIY Save/Load/Reload/Export
 byId("btn-save").onclick = () => sendCmd("save");
 byId("btn-load").onclick = () => sendCmd("load");
-byId("btn-reload").onclick = async () => {
-  await sendCmd("reload");
-  await loadManifest();
-};
+byId("btn-reload").onclick = () => sendCmd("reload");
 byId("btn-export-sd").onclick = async () => {
   const out = byId("export-result");
   out.textContent = "正在校验并导出 SD 卡资源包...";
@@ -465,10 +463,16 @@ async function loadManifest() {
 
   const totalKb = (manifest.species || []).reduce((acc, s) => acc + (s.bytes || 0), 0) / 1024;
   byId("pack-summary").textContent =
-    `当前资源包 v${manifest.version || 1}：${(manifest.habitats || []).length} 套造景 · ${(manifest.species || []).length} 种鱼（图集 ${(totalKb / 1024).toFixed(2)} MiB，板端按需载入约 3~6 MiB PSRAM）· 目录：${manifest.assets_dir || ""}`;
+    `当前资源包 v${manifest.version || 1}：${(manifest.habitats || []).length} 套造景 · ${(manifest.species || []).length} 种鱼（图集 ${(totalKb / 1024).toFixed(2)} MiB）· 目录：${manifest.assets_dir || ""}`;
 }
 
 function syncUI(st) {
+  if (st.file_sequence && st.file_sequence !== fileSequence) {
+    fileSequence = st.file_sequence;
+    const name = { save: "保存", load: "恢复", reload: "重载" }[st.file_action];
+    byId("file-status").textContent = st.file_ok ? name + "成功" : name + "失败，请检查素材包或存档";
+    if (st.file_action === "reload" && st.file_ok) loadManifest();
+  }
   latestState = st;
   if (typeof st.scene !== "number") return;
 

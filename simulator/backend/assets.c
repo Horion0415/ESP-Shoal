@@ -20,7 +20,20 @@ bool aquarium_assets_load(ShoalPack *pack)
         fprintf(stderr, "ESP-Shoal: failed to load asset pack from working directory.\n");
         return false;
     }
+    if (pack->loaded_v2) {
+        for (int i = 1; i < pack->habitat_count; ++i) {
+            if (!shoal_pack_select_scene(pack, i)) {
+                fprintf(stderr, "ESP-Shoal: unavailable habitat %s\n", pack->habitats[i].id);
+                goto fail;
+            }
+        }
+        if (!shoal_pack_select_scene(pack, 0))
+            goto fail;
+    }
     return true;
+fail:
+    shoal_pack_close(pack);
+    return false;
 }
 
 void aquarium_assets_release(ShoalPack *pack)
