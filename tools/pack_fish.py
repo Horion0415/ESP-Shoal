@@ -1,12 +1,13 @@
 """Bake six fish cutouts to a cropped, multi-view, per-species palette atlas.
 
-Each scanline wraps the texture around both sides of a curved body. Inverse
-sampling and a depth test avoid cracks during a head-on turn. Python: Pillow,
-NumPy. The device consumes the generated file without either dependency.
+Side views wrap the flank texture around a curved body. Axial views use six
+separate RGBA references with phase-dependent fin and tail motion. Requires
+Pillow and NumPy to build. The device reads SHL3 directly.
 """
 
-from pathlib import Path
 import struct
+from pathlib import Path
+
 import numpy as np
 from PIL import Image
 
@@ -20,6 +21,95 @@ SPECIES = [
     ("honey-gourami", 10.1),
     ("panda-cory", 10.3),
 ]
+
+
+def turn_references(source, side_width, side_height):
+    sheet = Image.open(source.parent / "fish-views" / source.name).convert("RGBA")
+    cell_w, cell_h = sheet.width // 3, sheet.height // 2
+    cory = source.stem in ("bronze-cory", "panda-cory")
+    width_fractions = (0.42, 0.46, 0.61) if cory else (0.33, 0.39, 0.59)
+    refs = {}
+    for row in range(2):
+        for col in range(3):
+            cell = sheet.crop(
+                (col * cell_w, row * cell_h, (col + 1) * cell_w, (row + 1) * cell_h)
+            )
+            alpha = np.asarray(cell.getchannel("A"))
+            cell = cell.crop(Image.fromarray(alpha > 10).getbbox())
+            w = round(side_width * width_fractions[col])
+            h = round(side_height * (0.78, 0.83, 0.92)[col])
+            # Prefilter before the subpixel warp. Premultiplication protects transparent fins.
+            tex = np.array(
+                cell.convert("RGBa").resize((w * 3, h * 3), Image.Resampling.LANCZOS)
+            )
+            index = col if row else ANGLES - 1 - col
+            refs[index] = (tex, w, h, col, row == 1)
+    return refs
+
+
+def axial_pose(tex, width, height, col, rear, phase):
+    # Coordinates cover the full reference silhouette, including its fins.
+    yy, xx = np.mgrid[0 : H * 2, 0 : W * 2]
+    u = ((xx + 0.5) / 2 - W / 2) / width + 0.5
+    v = ((yy + 0.5) / 2 - H / 2) / height + 0.5
+    center = (0.50, 0.52, 0.62)[col]
+    distance = u - center
+    wing = np.clip((abs(distance) - 0.20) / 0.24, 0, 1) ** 2
+    wing *= np.exp(-(((v - 0.65) / 0.17) ** 2))
+    stroke = np.sin(phase + np.sign(distance) * 0.32 + 1.7 * v)
+    du = 0.055 * np.sign(distance) * wing * stroke
+    dv = 0.047 * wing * np.cos(phase + 1.7 * v)
+    if rear:
+        # The nearest caudal fin bends across the departing tailstock.
+        axis = (0.5, 0.39, 0.13)[col]
+        caudal = np.exp(-(((u - axis) / (0.16 + 0.025 * col)) ** 2))
+        span = np.minimum(1, 0.38 + abs(v - 0.45) * 1.45)
+        du += 0.077 * caudal * span * np.sin(phase - 1.1 * v)
+        dv += 0.023 * caudal * np.cos(phase + 0.8 * v)
+    elif col:
+        # In oblique front views the tail recedes on the left of the fish.
+        caudal = np.clip((0.34 - u) / 0.26, 0, 1) ** 2
+        du += 0.048 * caudal * np.sin(phase - 1.3 * v)
+        dv += 0.042 * caudal * np.cos(phase - 0.8 * v)
+    ix = (u - du) * tex.shape[1] - 0.5
+    iy = (v - dv) * tex.shape[0] - 0.5
+    x0 = np.floor(ix).astype(int)
+    y0 = np.floor(iy).astype(int)
+    fx, fy = ix - x0, iy - y0
+    rgba = np.zeros((*ix.shape, 4), dtype=np.float32)
+    for dx, dy, weight in (
+        (0, 0, (1 - fx) * (1 - fy)),
+        (1, 0, fx * (1 - fy)),
+        (0, 1, (1 - fx) * fy),
+        (1, 1, fx * fy),
+    ):
+        x, y = x0 + dx, y0 + dy
+        valid = (x >= 0) & (y >= 0) & (x < tex.shape[1]) & (y < tex.shape[0])
+        rgba[valid] += tex[y[valid], x[valid]] * weight[valid, None]
+    img = Image.frombytes(
+        "RGBa", (W * 2, H * 2), rgba.round().astype(np.uint8).tobytes()
+    )
+    return img.resize((W, H), Image.Resampling.LANCZOS).convert("RGBA")
+
+
+def encode_pose(im, palette):
+    alpha = np.asarray(im.getchannel("A"))
+    box = Image.fromarray((alpha > 12).astype(np.uint8)).getbbox()
+    left, top, right, bottom = box
+    tile = im.crop(box)
+    indices = np.asarray(
+        tile.convert("RGB").quantize(palette=palette, dither=Image.Dither.NONE)
+    )
+    opacity = (np.asarray(tile.getchannel("A")).astype(np.uint16) * 15 + 127) // 255
+    alpha = opacity.astype(np.uint8).ravel()
+    if len(alpha) % 2:
+        alpha = np.pad(alpha, (0, 1))
+    packed_alpha = alpha[::2] | (alpha[1::2] << 4)
+    return (
+        bytes([left, top, right - left, bottom - top])
+        + indices.tobytes()
+        + packed_alpha.tobytes()
+    )
 
 
 def views(source, girth):
@@ -38,8 +128,12 @@ def views(source, girth):
     x = (u - 0.5) * width
     curve = girth * np.sin(np.pi * np.clip((u - 0.16) / 0.84, 0, 1)) ** 0.65
     gx = (np.arange(W * 2) + 0.5) / 2 - W / 2
-    for yaw in np.linspace(-np.pi / 2, np.pi / 2, ANGLES):
+    refs = turn_references(source, width, height)
+    for index, yaw in enumerate(np.linspace(-np.pi / 2, np.pi / 2, ANGLES)):
         for phase in np.arange(PHASES) * 2 * np.pi / PHASES:
+            if index in refs:
+                yield encode_pose(axial_pose(*refs[index], phase), palette)
+                continue
             canvas = np.zeros((H * 2, W * 2, 4), dtype=np.uint8)
             wave = 8.2 * (1 - u) ** 1.8 * np.sin(phase - u * 4.3)
             for row, rgba in enumerate(tex):
@@ -69,25 +163,7 @@ def views(source, girth):
                         dst[begin:end][valid] = values[valid]
                         zbuf[begin:end][valid] = zz[valid]
             im = Image.fromarray(canvas).resize((W, H), Image.Resampling.LANCZOS)
-            alpha = np.asarray(im.getchannel("A"))
-            box = Image.fromarray((alpha > 12).astype(np.uint8)).getbbox()
-            left, top, right, bottom = box
-            tile = im.crop(box)
-            indices = np.asarray(
-                tile.convert("RGB").quantize(palette=palette, dither=Image.Dither.NONE)
-            )
-            opacity = (
-                np.asarray(tile.getchannel("A")).astype(np.uint16) * 15 + 127
-            ) // 255
-            alpha = opacity.astype(np.uint8).ravel()
-            if len(alpha) % 2:
-                alpha = np.pad(alpha, (0, 1))
-            packed_alpha = alpha[::2] | (alpha[1::2] << 4)
-            yield (
-                bytes([left, top, right - left, bottom - top])
-                + indices.tobytes()
-                + packed_alpha.tobytes()
-            )
+            yield encode_pose(im, palette)
 
 
 if __name__ == "__main__":
@@ -104,7 +180,7 @@ if __name__ == "__main__":
     blob = (
         header
         + b"".join(tables)
-        + struct.pack("<%dI" % len(offsets), *offsets)
+        + struct.pack(f"<{len(offsets)}I", *offsets)
         + b"".join(frames)
     )
     (ROOT / "fish-atlas.bin").write_bytes(blob)

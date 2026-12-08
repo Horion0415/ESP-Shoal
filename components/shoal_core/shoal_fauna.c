@@ -18,11 +18,11 @@ typedef struct {
 
 #include "../../assets/fauna/sprites.inc"
 
-enum { FERN, BAMBOO, TRUMPET, TURTLE, SHARK };
 enum { M_FERN, M_BAMBOO, M_TRUMPET, M_TURTLE_SIDE, M_TURTLE_OBLIQUE, M_TURTLE_FRONT, M_SHARK };
 enum { WIDTH = 1024, HEIGHT = 600 };
 static const float tau = 6.283185307f;
 static const float visit_duration = 16.0f;
+static const float dive_duration = 4.8f;
 
 typedef struct { int x, y; } Anchor;
 static const Anchor fern_roots[3] = {{246, 480}, {883, 445}, {951, 488}};
@@ -60,17 +60,17 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
     float t = s->time, cycle = tau*t/120;
     Anchor a = fern_roots[scene];
     int fh = scene == 0 ? 76 : scene == 1 ? 63 : 57;
-    pose(&out[FERN], M_FERN, t*1.7f, a.x, a.y-fh/2, fh*.82f, fh, scene==2, false);
+    pose(&out[SHOAL_FAUNA_FERN], M_FERN, t*1.7f, a.x, a.y-fh/2, fh*.82f, fh, scene==2, false);
 
     a = fan_perches[scene];
     float walk = sinf(cycle*3 + (float)scene);
     // Filter feeding alternates opening the fans and brushing them toward the mouth.
-    pose(&out[BAMBOO], M_BAMBOO, t*3.8f, a.x + walk*11, a.y + walk*1.7f - 13,
+    pose(&out[SHOAL_FAUNA_BAMBOO], M_BAMBOO, t*3.8f, a.x + walk*11, a.y + walk*1.7f - 13,
          59, 28, scene==1, false);
 
     a = snail_ground[scene];
     float crawl = sinf(cycle + s->turtle_phase);
-    pose(&out[TRUMPET], M_TRUMPET, t*(104.f/120.f), a.x + 25*crawl, a.y - 10 + 3*crawl,
+    pose(&out[SHOAL_FAUNA_TRUMPET], M_TRUMPET, t*(104.f/120.f), a.x + 25*crawl, a.y - 10 + 3*crawl,
          42, 23, cosf(cycle+s->turtle_phase)<0, false);
 
     // The long axis follows a submerged oval. Near head-on turns use distinct photographs.
@@ -81,12 +81,19 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
     if (scene == 2) y += 21;
     float side = fabsf(heading);
     unsigned view = side < .25f ? M_TURTLE_FRONT : side < .64f ? M_TURTLE_OBLIQUE : M_TURTLE_SIDE;
-    float scale = .79f + .32f*near;
+    float dive = 0;
+    if (s->dive_age >= 0) {
+        float f = s->dive_age / dive_duration;
+        dive = sinf(tau*.5f * sqrtf(f));
+        dive *= dive;
+    }
+    y += 42*dive;
+    float scale = .79f + .32f*near - .17f*dive;
     float width = (65 + 42*side)*scale, height = (55 - 3*side)*scale;
-    pose(&out[TURTLE], view, t*5.3f + .8f*sinf(2*cycle), x, y, width, height,
-         heading < 0, near < .50f);
+    pose(&out[SHOAL_FAUNA_TURTLE], view, t*5.3f + .8f*sinf(2*cycle) + 3*dive, x, y, width, height,
+         heading < 0, near - .68f*dive < .50f);
 
-    out[SHARK] = (ShoalFaunaPose){0};
+    out[SHOAL_FAUNA_SHARK] = (ShoalFaunaPose){0};
     if (scene != 1 || s->shark_age < 0 || s->shark_age >= visit_duration) return;
     float u = s->shark_age / visit_duration;
     float approach = sinf(u*tau*.5f);
@@ -94,7 +101,7 @@ static void locate(const ShoalFauna *s, unsigned scene, ShoalFaunaPose out[SHOAL
     x = -100 + u*(WIDTH+200);
     if (s->shark_direction < 0) x = WIDTH-x;
     y = 166 + 33*approach + 2.4f*sinf(s->shark_age*1.55f);
-    pose(&out[SHARK], M_SHARK, s->shark_age*8.55f, x, y, size, size*.392f,
+    pose(&out[SHOAL_FAUNA_SHARK], M_SHARK, s->shark_age*8.55f, x, y, size, size*.392f,
          s->shark_direction<0, true);
 }
 
@@ -109,10 +116,21 @@ void shoal_fauna_init(ShoalFauna *s, uint32_t seed)
     memset(s, 0, sizeof(*s));
     s->rng = seed ? seed : UINT32_C(0x72af03d9);
     s->turtle_phase = -.53f + .68f*random_unit(s);
+    s->dive_age = -1;
     s->shark_age = -1;
     s->shark_wait = 90 + 75*random_unit(s);
     s->shark_direction = 1;
     refresh(s, 0);
+}
+
+void shoal_fauna_startle(ShoalFauna *s, int scene, int x, int y)
+{
+    if (s->scene != scene)
+        refresh(s, habitat(scene));
+    const ShoalFaunaPose *turtle = &s->objects[SHOAL_FAUNA_TURTLE];
+    if (s->dive_age < 0 && x >= turtle->x - 12 && x < turtle->x + turtle->w + 12 &&
+        y >= turtle->y - 12 && y < turtle->y + turtle->h + 12)
+        s->dive_age = 0;
 }
 
 bool shoal_fauna_call(ShoalFauna *s, int scene)
@@ -128,6 +146,13 @@ bool shoal_fauna_call(ShoalFauna *s, int scene)
 void shoal_fauna_step(ShoalFauna *s, float dt, int scene)
 {
     if (!(dt>0)) return;
+    if (s->scene != scene)
+        s->dive_age = -1;
+    if (s->dive_age >= 0) {
+        s->dive_age += dt;
+        if (s->dive_age >= dive_duration)
+            s->dive_age = -1;
+    }
     s->time += dt;
     if (s->time >= 120) s->time = fmodf(s->time,120);
     if (scene!=1) {
@@ -222,7 +247,7 @@ void shoal_fauna_draw(const ShoalFauna *s, int scene, const uint8_t *mask, uint1
     ShoalFaunaPose scratch[SHOAL_FAUNA_OBJECTS];
     const ShoalFaunaPose *visible = poses(s, sc, scratch);
     FaunaClip c = {pixels,stride,x,y,x+w,y+h};
-    if (behind) draw_pose(&visible[SHARK],sc,mask,&c);
-    for (int i=0; i<SHARK; ++i)
+    if (behind) draw_pose(&visible[SHOAL_FAUNA_SHARK],sc,mask,&c);
+    for (int i=0; i<SHOAL_FAUNA_SHARK; ++i)
         if (visible[i].behind==behind) draw_pose(&visible[i],sc,behind?mask:NULL,&c);
 }

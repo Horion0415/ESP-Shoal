@@ -102,6 +102,7 @@ void shoal_startle(Shoal *s, int x, int y)
     s->scare_y = limit(y, 0, 599);
     s->scare_age = 0;
     shoal_life_startle(&s->life, x, y);
+    shoal_fauna_startle(&s->fauna, s->scene, x, y);
     shoal_ecology_knock(s, x, y);
     s->ripple_x = s->scare_x;
     s->ripple_y = s->scare_y;

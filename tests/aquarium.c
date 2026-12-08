@@ -187,6 +187,10 @@ static void check_ecology(const ShoalAssets *assets, uint16_t *frame, uint16_t *
     shoal_cycle_scene(&w);
     CHECK(w.count == 7 && w.fauna.shark_age < 0);
     shoal_cycle_mode(&w);
+    shoal_step(&w, 1.f/60);
+    ShoalFaunaPose turtle = w.fauna.objects[SHOAL_FAUNA_TURTLE];
+    shoal_tap(&w, turtle.x + turtle.w/2, turtle.y + turtle.h/2);
+    CHECK(w.fauna.dive_age == 0);
     for (unsigned i = 0; i < 3; ++i) {
         shoal_tap(&w, 850, 95);
         shoal_step(&w, .05f);
@@ -194,7 +198,7 @@ static void check_ecology(const ShoalAssets *assets, uint16_t *frame, uint16_t *
     CHECK(w.fauna.shark_age >= 0);
     for (unsigned i = 0; i < 45*60; ++i)
         shoal_step(&w, 1.f/60);
-    CHECK(w.fauna.shark_age < 0 && w.ecology.nurseries[1].stage == SHOAL_NEST_IDLE);
+    CHECK(w.fauna.shark_age < 0 && w.fauna.dive_age < 0 && w.ecology.nurseries[1].stage == SHOAL_NEST_IDLE);
     shoal_cycle_scene(&w);
     shoal_cycle_scene(&w);
     CHECK(w.count == 9);
