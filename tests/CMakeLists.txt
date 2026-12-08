@@ -11,3 +11,8 @@ add_executable(feeding_render_test feeding_render.c)
 target_link_libraries(feeding_render_test PRIVATE shoal_core)
 add_test(NAME feeding_render COMMAND feeding_render_test)
 set_tests_properties(feeding_render PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+add_executable(v2_pack_test v2_pack_test.c)
+target_link_libraries(v2_pack_test PRIVATE shoal_core)
+add_test(NAME v2_pack COMMAND v2_pack_test)
+set_tests_properties(v2_pack PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")

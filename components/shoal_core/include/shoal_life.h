@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "shoal_optics.h"
 
 enum { SHOAL_SHRIMP = 4, SHOAL_SNAILS = 2 };
 enum { SHOAL_LIFE_OBJECTS = SHOAL_SHRIMP + SHOAL_SNAILS + 3 };
@@ -36,6 +37,9 @@ void shoal_life_root(int scene, unsigned clump, int *x, int *y);
 void shoal_life_brush(ShoalLife *life, float x, float y, float depth, float vx, float dt);
 void shoal_life_draw_layer(const ShoalLife *life, int scene, uint16_t *pixels,
                            int stride, int x, int y, int w, int h, bool front);
+void shoal_life_draw_lit(const ShoalLife *life, int scene, const uint16_t *plate,
+                         const ShoalWaterOptics *opt, const ShoalLightingState *light,
+                         uint16_t *pixels, int stride, int x, int y, int w, int h, bool front);
 void shoal_life_startle(ShoalLife *life, int x, int y);
 bool shoal_life_graze(ShoalLife *life, int food_x, int food_y);
 // Stable painter order. Each rectangle includes bent leaves, tilt and contact shadow.

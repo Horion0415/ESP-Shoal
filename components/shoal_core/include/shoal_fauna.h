@@ -2,6 +2,7 @@
 #pragma once
 
 #include "shoal_life.h"
+#include "shoal_optics.h"
 
 enum {
     SHOAL_FAUNA_FERN, SHOAL_FAUNA_BAMBOO, SHOAL_FAUNA_TRUMPET,
@@ -27,4 +28,8 @@ void shoal_fauna_startle(ShoalFauna *fauna, int scene, int x, int y);
 bool shoal_fauna_call(ShoalFauna *fauna, int scene);
 void shoal_fauna_draw(const ShoalFauna *fauna, int scene, const uint8_t *foreground_mask,
                       uint16_t *pixels, int stride, int x, int y, int w, int h, bool behind);
+void shoal_fauna_draw_lit(const ShoalFauna *fauna, int scene, const uint8_t *foreground_mask,
+                          const uint16_t *plate, const ShoalWaterOptics *opt,
+                          const ShoalLightingState *light, uint32_t tick60,
+                          uint16_t *pixels, int stride, int x, int y, int w, int h, bool behind);
 void shoal_fauna_footprints(const ShoalFauna *fauna, int scene, ShoalFootprint *out);
