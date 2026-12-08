@@ -25,6 +25,38 @@ static void *read_asset(const char *path, size_t size)
     fclose(f);
     return data;
 }
+static void check_water(const ShoalAssets *assets, uint16_t *frame, uint16_t *previous)
+{
+    Shoal world;
+    shoal_init(&world, 42, &shoal_default_config);
+    const size_t bytes = SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(*frame);
+    for (int scene = 0; scene < SHOAL_SCENES; ++scene) {
+        const ShoalBackdrop *background = &assets->scenes[scene];
+        world.scene = scene;
+        world.time = 0;
+        bool moving[SHOAL_WATER_PATCHES] = {0};
+        for (unsigned i = 0; i < 72; ++i) {
+            memcpy(frame, background->pixels, bytes);
+            shoal_water_draw(&world, background, frame, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+            ShoalFootprint patches[SHOAL_WATER_PATCHES];
+            shoal_water_footprints(&world, patches);
+            for (unsigned k = 0; i && k < SHOAL_WATER_PATCHES; ++k) {
+                ShoalFootprint p = patches[k];
+                CHECK(p.x >= 0 && p.y >= 0 && p.w > 0 && p.h > 0 &&
+                      p.x + p.w <= SHOAL_WIDTH && p.y + p.h <= SHOAL_HEIGHT);
+                for (int y = p.y; !moving[k] && y < p.y + p.h; ++y) {
+                    size_t pos = (size_t)y * SHOAL_WIDTH + p.x;
+                    moving[k] = memcmp(frame + pos, previous + pos, p.w * sizeof(*frame)) != 0;
+                }
+            }
+            memcpy(previous, frame, bytes);
+            world.time += 1.0 / 30;
+        }
+        for (unsigned k = 0; k < SHOAL_WATER_PATCHES; ++k)
+            CHECK(moving[k]);
+    }
+}
+
 static void check_damage(const ShoalAssets *assets, uint16_t *reference, uint16_t *retained)
 {
     Shoal world;
@@ -143,6 +175,7 @@ int main(int argc, char **argv)
         CHECK(out && fwrite(full, 1, frame_size, out) == frame_size);
         fclose(out);
     }
+    check_water(&assets, full, tiles);
     check_damage(&assets, full, tiles);
     memset((void *)assets.scenes[0].mask, 255, SHOAL_WIDTH * SHOAL_HEIGHT / 8);
     for (unsigned j = 0; j < a.count; j++)

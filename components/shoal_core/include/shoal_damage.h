@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "shoal.h"
+#include "shoal_water.h"
 
 typedef struct { int16_t x, y, w, h; } ShoalRect;
 enum {
     SHOAL_DAMAGE_MAX = 16,
-    SHOAL_MOTES = 22,
-    SHOAL_CURRENT_SLOT = SHOAL_MAX_FISH + SHOAL_MAX_FOOD + SHOAL_LIFE_OBJECTS + SHOAL_MOTES,
-    SHOAL_RIPPLE_SLOT,
+    SHOAL_WATER_SLOT = SHOAL_MAX_FISH + SHOAL_MAX_FOOD + SHOAL_LIFE_OBJECTS + SHOAL_MOTES,
+    SHOAL_RIPPLE_SLOT = SHOAL_WATER_SLOT + SHOAL_WATER_PATCHES,
     SHOAL_CONTROLS_SLOT,
     SHOAL_SCORE_SLOT,
     SHOAL_DAMAGE_OBJECTS

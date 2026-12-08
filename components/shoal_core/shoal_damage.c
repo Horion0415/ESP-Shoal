@@ -53,7 +53,7 @@ unsigned shoal_damage_update(ShoalDamage *history, const Shoal *world, const Sho
         for (unsigned i = 0; i < SHOAL_DAMAGE_OBJECTS; ++i) {
             ShoalFootprint old = history->previous[i], now = current[i];
             bool fish = i < SHOAL_MAX_FISH;
-            bool animated = fish || i == SHOAL_CURRENT_SLOT || i == SHOAL_RIPPLE_SLOT;
+            bool animated = fish || i == SHOAL_RIPPLE_SLOT;
             bool can_change_in_place = (advanced && animated) || (fish && history->stock != world->stock);
             if (!can_change_in_place && old.x == now.x && old.y == now.y && old.w == now.w && old.h == now.h &&
                 old.pose == now.pose)

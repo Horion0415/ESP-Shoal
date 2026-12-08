@@ -1,4 +1,4 @@
-set(sources shoal.c shoal_catalog.c shoal_render.c shoal_damage.c shoal_life.c)
+set(sources shoal.c shoal_catalog.c shoal_render.c shoal_damage.c shoal_life.c shoal_water.c)
 if(COMMAND idf_component_register)
     idf_component_register(SRCS ${sources} INCLUDE_DIRS include)
 else()

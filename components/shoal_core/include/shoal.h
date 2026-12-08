@@ -10,6 +10,7 @@ enum {
     SHOAL_HEIGHT = 600,
     SHOAL_MAX_FISH = 16,
     SHOAL_MAX_FOOD = 16,
+    SHOAL_MOTES = 22,
     SHOAL_ATLAS_W = 120,
     SHOAL_ATLAS_H = 64,
     SHOAL_ANGLES = 11,
@@ -38,6 +39,7 @@ typedef struct {
     ShoalLife life;
     ShoalFish fish[SHOAL_MAX_FISH];
     ShoalFood food[SHOAL_MAX_FOOD];
+    struct { int16_t x, y; } motes[SHOAL_MOTES];
     double time, next_school_goal;
     float school_x, school_y, school_z;
     float ripple_x, ripple_y, ripple_age;

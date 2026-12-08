@@ -1,6 +1,6 @@
 # ESP-Shoal
 
-A planted freshwater aquarium for ESP32-S31 and ESP32-P4. Fish turn, school and forage in three dimensions. Cherry shrimp search the substrate, nerite snails graze, and rooted plants sway in the current. The desktop simulator and both boards run the same C simulation and RGB565 renderer through an ESP-GSP Canvas at **1024 × 600**.
+A planted freshwater aquarium for ESP32-S31 and ESP32-P4. Fish turn, school and forage in three dimensions. Cherry shrimp search the substrate, nerite snails graze, and rooted plants sway in the current. Local refraction bends foliage and moves light across the bed. A fixed camera, depth masks and multi-angle fish sprites give the tank depth. The simulator and both boards run the same C simulation and RGB565 renderer on a **1024 × 600** ESP-GSP Canvas.
 
 ![ESP-Shoal desktop aquarium](docs/preview.jpg)
 
@@ -67,11 +67,12 @@ Use the UART port for your board. A full flash installs the project's bootloader
 | Species mix, speed and schooling traits | [Fish catalog](components/shoal_core/shoal_catalog.c) |
 | Swimming, feeding and game rules | [Simulation](components/shoal_core/shoal.c) |
 | Shrimp, snails and plants | [Benthic life](components/shoal_core/shoal_life.c) |
+| Water movement and lighting | [Habitat patches](components/shoal_core/shoal_water.c) |
 | Depth, occlusion or the tank controls | [RGB565 renderer](components/shoal_core/shoal_render.c) |
 | Artwork | [Asset guide](assets/README.md) |
 | New display or input hardware | [LCD adapter](main/shoal_display.c) and [touch driver](main/shoal_touch.c) |
 
-Both frontends compile [the same GSP scene](scenes/aquarium.json). The browser displays GSPF frames from the official simulator and sends pointer events to its C backend. The device binds the same renderer to a direct-draw Canvas. Its damage tracker submits the old and new bounds of moving objects, so the GSP presenter can keep the rest of the tank in its framebuffer. Simulation advances in fixed 1/60-second steps, independently of frame delivery.
+Both frontends compile [the same GSP scene](scenes/aquarium.json). The browser displays GSPF frames from the official simulator and sends pointer events to its C backend. The device binds the same renderer to a direct-draw Canvas. Its damage tracker submits the old and new bounds of moving objects, so the GSP presenter can keep the rest of the tank in its framebuffer. Fish advance in fixed 1/60-second steps. Water effects update in staggered patches, independently of the fish and the LCD scan rate.
 
 Run the host regression for feeding, occlusion, tiled rendering and retained-frame damage.
 

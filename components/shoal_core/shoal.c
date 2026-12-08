@@ -30,6 +30,20 @@ static float angle_error(float to, float from)
     return d;
 }
 
+// Water-column particles have the same position in every clip of a frame.
+static void update_motes(Shoal *s)
+{
+    for (int i = 0; i < SHOAL_MOTES; ++i) {
+        float phase = i * 2.39996f;
+        int px = (int)fmodf(47 * i + s->time * (1.7f + i % 3) + 5 * sinf(phase + s->time * .23f) +
+                    SHOAL_WIDTH,
+                    SHOAL_WIDTH);
+        int py = (int)(75 + (i * 83) % 345 + 7 * sinf(phase + s->time * .14f));
+        s->motes[i].x = px;
+        s->motes[i].y = py;
+    }
+}
+
 static int species_for(int stock, unsigned index, unsigned population)
 {
     const ShoalStock *preset = &shoal_stocks[stock];
@@ -105,6 +119,7 @@ void shoal_init(Shoal *s, uint32_t seed, const ShoalConfig *config)
     memset(s, 0, sizeof(*s));
     s->rng = seed ? seed : 1;
     shoal_life_init(&s->life, s->rng);
+    update_motes(s);
     s->config = config ? *config : shoal_default_config;
     s->config.school_size = (int)limit(s->config.school_size, 1, SHOAL_MAX_FISH - 1);
     s->config.cruise_speed = limit(s->config.cruise_speed, 12, 100);
@@ -279,6 +294,7 @@ void shoal_step(Shoal *s, float dt)
     if (!(dt > 0 && dt <= .1f))
         return;
     s->time += dt;
+    update_motes(s);
     s->scare_age = fminf(10, s->scare_age + dt);
     if (s->mode == 2 && s->challenge_meals < 8)
         s->challenge_left = fmaxf(0, s->challenge_left - dt);
