@@ -10,9 +10,9 @@ Every creature is optically fused into the water column via per-entity Beer-Lamb
 ## Highlights
 
 - **4 Living Habitats**: Planted Driftwood (`WOOD`), White-Sand Riverbank (`RIVER`), Tannin Blackwater (`AMBER`), and **Tropical Coral Reef (`REEF`)**.
-- **14 High-Detail Fish Species** (6 classic + 8 showcase/marine): Red Turquoise Discus, Altum Angelfish, Halfmoon Betta, Golden Bristlenose Pleco, Ocellaris Clownfish, Regal Blue Tang, Hawaiian Yellow Tang, Lyretail Anthias, Neon Tetra, Cherry Barb, Harlequin Rasbora, Honey Gourami, Bronze Cory (with albino morph), and Panda Cory.
-- **Rich Ecosystem Wildlife**: Common Musk Turtle, Cherry Shrimp, Bamboo Filter Shrimp, Horned Nerite & Malaysian Trumpet Snails, Bull Shark (river estuary visitor), plus Reef-native **Rose Bubble-Tip Sea Anemones** (Clownfish hosts), pulsing bioluminescent **Moon Jellyfish**, and gliding **Blue-Spotted Ribbontail Stingray** (reef visitor).
-- **Rich Interactions**: 4 food types (`PELLET`, `FLAKE`, `WAFER`, `LIVE` brine shrimp), **press-and-drag glass lure** (curious fish follow your finger), knock-glass startle & rare visitor summons, circadian lighting (`AUTO / DAWN / DAY / DUSK / NIGHT`), air-stone bubble stream, glass micro-algae growth & Pleco grazing loop, multi-species breeding, custom fish composition (up to 24 fish), and persistent SD-card save/load.
+- **18 High-Detail Fish Species** (6 classic + 12 3D-normal-lit showcase/marine): Red Turquoise Discus, Altum Angelfish, Halfmoon Betta, Electric Blue Ram, Kohaku Koi, Golden Bristlenose Pleco, Ocellaris Clownfish, Moorish Idol, Mandarin Dragonet, Regal Blue Tang, Hawaiian Yellow Tang, Lyretail Anthias, Neon Tetra, Cherry Barb, Harlequin Rasbora, Honey Gourami, Bronze Cory (with albino morph), and Panda Cory.
+- **Rich Ecosystem Wildlife**: Common Musk Turtle, Red-Claw Freshwater Stream Crab, Cherry Shrimp, Bamboo Filter Shrimp, Horned Nerite & Malaysian Trumpet Snails, Bull Shark (river estuary visitor), plus Reef-native **Green Sea Turtle**, **Rose Bubble-Tip Sea Anemones** (Clownfish nestling hosts), pulsing bioluminescent **Moon Jellyfish**, and gliding **Blue-Spotted Ribbontail Stingray** (reef visitor).
+- **Rich Interactions & Living Water**: Live liquid surface wave meniscus, volumetric God-Ray sunbeam lighting on swimming fish, burst-and-coast swimming cadence, Betta/Gourami surface bubble nesting, Clownfish anemone nestling, predator bait-ball evasion, reef cleaner station, 4 food types (`PELLET`, `FLAKE`, `WAFER`, `LIVE` brine shrimp), **press-and-drag glass lure**, circadian lighting (`AUTO / DAWN / DAY / DUSK / NIGHT`), air-stone bubbles, glass micro-algae grazing, custom composition (up to 24 fish), and SD-card persistence.
 
 ## Run ESP-Shoal Studio (Desktop Simulator)
 
@@ -63,12 +63,12 @@ python3 tools/sync_sdcard.py --port /dev/ttyUSB2 --fast-baud 921600 --pack asset
 
 Serial commands include `scene [n]`, `stock [n]`, `mode`, `food 0..3`, `light 0..4`, `diffuser 0/1`, `algae 0/1`, `visitor`, `breed`, `spawn N`, `hud 0/1`, `feed x y`, `startle x y`, `save`, `load`, `sdinfo`, `sdls`, `sdreload`, `rate 30/60`, and `pclk M` (S31).
 
-### Measured Hardware Performance (1024 × 600, SD-Backed v2 Pack)
+### Measured Hardware Performance (1024 × 600, 18-Species 3D-Lit SD Pack)
 
-| Platform | Wood Mixed (8 fish) | Wood Exotic (Discus/Angel/Betta/Pleco) | Coral Reef Day + Stingray | Coral Reef Night (Moonlight) | Free PSRAM |
+| Platform | Wood Mixed (8 fish) | Wood Exotic (Discus/Angel/Ram/Betta/Pleco) | Coral Reef Day + Sea Turtle/Stingray | Coral Reef Night (Moonlight) | Free PSRAM |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **ESP32-P4** (MIPI-DSI) | **55.07 FPS** (`draw 9.5 ms`) | **47.06 FPS** (`draw 12.8 ms`) | **43.49 FPS** (`draw 13.3 ms`) | **47.13 FPS** (`draw 12.1 ms`) | **15.0–17.0 MB** |
-| **ESP32-S31** (RGB 36 MHz) | **39.3–42.0 FPS** (`draw 12.8 ms`) | **41.81 FPS** (`draw 15.7 ms`) | **38.2–40.2 FPS** (`draw 15.5 ms`) | **42.18 FPS** (`draw 14.8 ms`) | **3.0–5.4 MB** |
+| **ESP32-P4** (MIPI-DSI) | **51.62 FPS** (`draw 11.2 ms`) | **38.62 FPS** (`draw 16.3 ms`) | **32.99 FPS** (`draw 18.7 ms`) | **38.77 FPS** (`draw 16.6 ms`) | **11.7–13.6 MB** |
+| **ESP32-S31** (RGB 36 MHz) | **42.15 FPS** (`draw 13.9 ms`) | **37.43 FPS** (`draw 19.0 ms`) | **31.8–32.0 FPS** (`draw 20.0 ms`) | **33.38 FPS** (`draw 22.2 ms`) | **2.6–5.3 MB** |
 
 S31 runs at 36 MHz RGB PCLK (42.2 Hz VSYNC), DMA burst 128, bounce buffer disabled, PSRAM XIP enabled, with **zero LCD underruns** across all habitats, stock switches, feeding, and circadian transitions.
 

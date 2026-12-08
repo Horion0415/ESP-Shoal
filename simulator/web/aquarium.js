@@ -36,6 +36,10 @@ const SPECIES_THUMB = {
   "blue-tang": "blue-tang.png",
   "yellow-tang": "yellow-tang.png",
   anthias: "anthias.png",
+  "electric-ram": "electric-ram.png",
+  koi: "koi.png",
+  "moorish-idol": "moorish-idol.png",
+  mandarin: "mandarin.png",
 };
 
 const SPECIES_CN = {
@@ -53,6 +57,10 @@ const SPECIES_CN = {
   "blue-tang": "蓝吊",
   "yellow-tang": "黄金吊",
   anthias: "海金鱼",
+  "electric-ram": "荷兰凤凰",
+  koi: "红白锦鲤",
+  "moorish-idol": "角镰鱼",
+  mandarin: "青蛙鱼",
 };
 
 const HABITAT_CN = {
