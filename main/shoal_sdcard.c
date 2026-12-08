@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_sdcard.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "driver/gpio.h"
@@ -23,6 +25,11 @@
 
 static const char *TAG = "shoal_sd";
 static sdmmc_card_t *s_card;
+#define SYNC_DIR SHOAL_SD_PACK_DIR "/.shoal-sync"
+#define SYNC_NEW SYNC_DIR "/new"
+#define SYNC_OLD SYNC_DIR "/old"
+#define SYNC_NAME SYNC_DIR "/target"
+static bool recover_upload(void);
 #if CONFIG_IDF_TARGET_ESP32P4
 static sd_pwr_ctrl_handle_t s_pwr_ctrl;
 #endif
@@ -103,6 +110,8 @@ esp_err_t shoal_sdcard_mount(void)
         s_card = NULL;
         return ret;
     }
+    if (!recover_upload())
+        ESP_LOGW(TAG, "Incomplete SD transfer requires recovery");
     shoal_sdcard_log_info();
     return ESP_OK;
 }
@@ -170,7 +179,7 @@ void shoal_sdcard_list_dir(const char *rel_dir)
     closedir(d);
 }
 
-bool shoal_sdcard_mkdir_p(const char *full_path)
+static bool mkdir_parents(const char *full_path)
 {
     char tmp[256];
     size_t len = strlen(full_path);
@@ -180,9 +189,103 @@ bool shoal_sdcard_mkdir_p(const char *full_path)
     for (char *p = tmp + strlen(SHOAL_SD_MOUNT_POINT) + 1; *p; ++p) {
         if (*p == '/') {
             *p = '\0';
-            mkdir(tmp, 0755);
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+                return false;
             *p = '/';
         }
     }
     return true;
+}
+
+bool shoal_sdcard_pack_path(const char *relative, char *path, size_t capacity)
+{
+    if (!relative || !*relative || strlen(relative) > 159)
+        return false;
+    for (const char *part = relative; ; ) {
+        size_t n = strcspn(part, "/");
+        if (!n || part[n - 1] == '.' ||
+            (part == relative && ((n == 4 && !strncasecmp(part, "save", n)) ||
+                                  (n == 11 && !strncasecmp(part, ".shoal-sync", n)))) ||
+            (n == 12 && (!strncasecmp(part, "aquarium.sav", n) ||
+                         !strncasecmp(part, "aquarium.bak", n) ||
+                         !strncasecmp(part, "aquarium.tmp", n))))
+            return false;
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char c = (unsigned char)part[i];
+            if (!(isalnum(c) || c == '-' || c == '_' || c == '.'))
+                return false;
+        }
+        if (!part[n])
+            break;
+        part += n + 1;
+    }
+    int length = snprintf(path, capacity, "%s/%s", SHOAL_SD_PACK_DIR, relative);
+    return length >= 0 && (size_t)length < capacity;
+}
+
+static bool remove_if_present(const char *path)
+{
+    return remove(path) == 0 || errno == ENOENT;
+}
+
+// FAT cannot rename onto an existing entry. Record the destination before moving
+// the original so a reset between the two renames can restore it at mount.
+static bool recover_upload(void)
+{
+    FILE *f = fopen(SYNC_NAME, "rb");
+    if (!f)
+        return errno == ENOENT;
+    char rel[160], path[192];
+    size_t n = fread(rel, 1, sizeof(rel), f);
+    bool valid = n && n < sizeof(rel) && !ferror(f);
+    fclose(f);
+    rel[n < sizeof(rel) ? n : 0] = 0;
+    struct stat original;
+    if (stat(SYNC_OLD, &original) == 0) {
+        if (!valid || !shoal_sdcard_pack_path(rel, path, sizeof(path)))
+            return false;
+        struct stat current;
+        if (stat(path, &current) != 0) {
+            if (errno != ENOENT || rename(SYNC_OLD, path) != 0)
+                return false;
+        } else if (!S_ISREG(current.st_mode) || !remove_if_present(SYNC_OLD)) {
+            return false;
+        }
+    } else if (errno != ENOENT) {
+        return false;
+    }
+    return remove_if_present(SYNC_NEW) && remove_if_present(SYNC_NAME);
+}
+
+FILE *shoal_sdcard_begin_upload(const char *relative)
+{
+    char path[192];
+    if (!shoal_sdcard_pack_path(relative, path, sizeof(path)) ||
+        !mkdir_parents(SYNC_NEW) || !recover_upload() || !mkdir_parents(path))
+        return NULL;
+    return fopen(SYNC_NEW, "wb");
+}
+
+bool shoal_sdcard_finish_upload(const char *relative, bool verified)
+{
+    char path[192];
+    if (!verified || !shoal_sdcard_pack_path(relative, path, sizeof(path))) {
+        remove_if_present(SYNC_NEW);
+        return false;
+    }
+    FILE *journal = fopen(SYNC_NAME, "wb");
+    if (!journal)
+        return false;
+    bool recorded = fputs(relative, journal) >= 0;
+    if (fclose(journal) != 0 || !recorded)
+        return false;
+    struct stat current;
+    if (stat(path, &current) == 0) {
+        if (!S_ISREG(current.st_mode) || rename(path, SYNC_OLD) != 0)
+            return false;
+    } else if (errno != ENOENT) {
+        return false;
+    }
+    bool installed = rename(SYNC_NEW, path) == 0;
+    return recover_upload() && installed;
 }

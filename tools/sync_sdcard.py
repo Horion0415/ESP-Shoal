@@ -17,24 +17,40 @@ except ImportError:
 
 def read_token(ser, prefixes, timeout=10.0):
     deadline = time.monotonic() + timeout
-    buf = b""
+    line = bytearray()
     while time.monotonic() < deadline:
-        chunk = ser.read(ser.in_waiting or 1)
-        if chunk:
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                text = line.decode("utf-8", errors="ignore").strip()
-                for pref in prefixes:
-                    if text.startswith(pref):
-                        return text
-        else:
-            time.sleep(0.005)
+        # read_until leaves a coalesced ACK and SDPUT_OK available as two replies.
+        chunk = ser.read_until(b"\n", size=1024)
+        if not chunk:
+            continue
+        line.extend(chunk)
+        if chunk.endswith(b"\n"):
+            text = line.decode("utf-8", errors="replace").strip()
+            if "shoal: " in text:
+                text = text.split("shoal: ", 1)[1]
+            if text.startswith(prefixes):
+                return text
+            line.clear()
+        elif len(line) > 4096:
+            line.clear()
     raise TimeoutError(f"Timed out waiting for {prefixes}")
 
 
 def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
-    files = sorted(p for p in pack_dir.rglob("*") if p.is_file() and p.name != "aquarium.sav")
+    def included(path):
+        rel = path.relative_to(pack_dir)
+        return (path.is_file() and not path.is_symlink() and
+                rel.parts[0].lower() not in ("save", ".shoal-sync") and
+                path.name.lower() not in ("aquarium.sav", "aquarium.bak", "aquarium.tmp"))
+
+    files = sorted((p for p in pack_dir.rglob("*") if included(p)),
+                   key=lambda p: (p.relative_to(pack_dir).as_posix() == "pack.bin", p))
+    for fp in files:
+        rel = fp.relative_to(pack_dir).as_posix()
+        if (len(rel) > 159 or not rel.isascii() or
+                any(not (c.isalnum() or c in "-_./") for c in rel) or
+                any(part.endswith(".") for part in rel.split("/"))):
+            raise ValueError(f"Unsupported SD pack filename: {rel}")
     if not files:
         raise FileNotFoundError(f"No pack files found in {pack_dir}")
     total_bytes = sum(p.stat().st_size for p in files)
@@ -51,7 +67,8 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
         ser.reset_input_buffer()
         # Drain any boot banner (including 1.5s SD pack load pause) until SHOAL_READY or quiet.
         t_quiet = time.monotonic()
-        while time.monotonic() - t_quiet < 2.5:
+        boot_deadline = t_quiet + 15
+        while time.monotonic() < boot_deadline and time.monotonic() - t_quiet < 2.5:
             line = ser.readline().decode("utf-8", errors="ignore").strip()
             if line:
                 t_quiet = time.monotonic()
@@ -92,6 +109,8 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
                 if resp is None:
                     raise TimeoutError(f"sdstat timeout on {rel}")
                 parts = resp.split()
+                if len(parts) == 2 and parts[1] != "MISSING":
+                    raise RuntimeError(f"Cannot inspect {rel}: {resp}")
                 if len(parts) == 3 and int(parts[1]) == len(data) and int(parts[2], 16) == crc:
                     sent_total += len(data)
                     print(f"  [{idx:2d}/{len(files)}] SKIP  {rel} ({len(data)/1024:.1f} KiB verified)")
@@ -134,7 +153,10 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
             if reload_after:
                 ser.write(b"sdreload\n")
                 ser.flush()
-                print("Triggered board sdreload!")
+                answer = read_token(ser, ("SDRELOAD ", "SD_PACK_READY ", "No pack found in "), timeout=30.0)
+                if answer != "SDRELOAD OK" and not answer.startswith("SD_PACK_READY "):
+                    raise RuntimeError(f"Pack could not be activated: {answer}")
+                print("Pack activated.")
         finally:
             if fast_baud and fast_baud != baud:
                 time.sleep(0.1)

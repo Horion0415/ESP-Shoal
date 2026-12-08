@@ -2,7 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
-#include <stddef.h>
+#include <stdio.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -20,5 +20,7 @@ bool shoal_sdcard_mounted(void);
 void shoal_sdcard_log_info(void);
 void shoal_sdcard_list_dir(const char *rel_dir);
 
-// Ensure parent directories exist and open a file inside SHOAL_SD_PACK_DIR for writing.
-bool shoal_sdcard_mkdir_p(const char *full_path);
+// Uploads stage one file at a time and leave the previous copy recoverable.
+bool shoal_sdcard_pack_path(const char *relative, char *path, size_t capacity);
+FILE *shoal_sdcard_begin_upload(const char *relative);
+bool shoal_sdcard_finish_upload(const char *relative, bool verified);

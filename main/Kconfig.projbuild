@@ -3,9 +3,9 @@ menu "ESP-Shoal"
         prompt "Aquarium asset storage"
         default SHOAL_ASSETS_SDCARD
         help
-            SD-card mode keeps firmware lean (~1.4 MB) so P4 and S31 have maximum
-            PSRAM headroom for all 4 habitats, 14 high-res species, soft depth maps,
-            and circadian lighting loaded from /sdcard/shoal/.
+            SD-card mode loads the four habitats, 18 species and their lighting
+            data from /sdcard/shoal/. P4 caches assets in PSRAM and S31
+            loads the active habitat and stock on demand.
             Flash mode embeds the stock 3 habitats and 6-species atlas inside flash.
         config SHOAL_ASSETS_SDCARD
             bool "microSD card (/sdcard/shoal) with lean firmware (recommended)"

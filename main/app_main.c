@@ -10,6 +10,7 @@
 #include "esp_gsp_debug.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 #include <sys/stat.h>
 
 #include "esp_app_desc.h"
+#include "esp_crc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -82,17 +84,6 @@ static void board_free(void *ptr)
     heap_caps_free(ptr);
 }
 
-static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t n)
-{
-    crc = ~crc;
-    for (size_t i = 0; i < n; ++i) {
-        crc ^= data[i];
-        for (int b = 0; b < 8; ++b)
-            crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1u));
-    }
-    return ~crc;
-}
-
 static esp_err_t init_console_input(void)
 {
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -150,6 +141,7 @@ static void free_procedural_fallback(void)
     }
 }
 
+#if !CONFIG_SHOAL_ASSETS_FLASH
 static void build_procedural_fallback(void)
 {
     if (procedural_plate && procedural_mask)
@@ -182,16 +174,45 @@ static void build_procedural_fallback(void)
     fallback_assets.species_count = SHOAL_SPECIES;
     fallback_assets.stock_count = SHOAL_STOCKS;
 }
+#endif
+
+static void use_fallback(void)
+{
+    if (using_sd_pack) {
+        shoal_pack_close(&sd_pack);
+        using_sd_pack = false;
+    }
+#if !CONFIG_SHOAL_ASSETS_FLASH
+    build_procedural_fallback();
+#endif
+    shoal_init(&world, 0x53484f41u, &shoal_default_config);
+#if !CONFIG_SHOAL_PRESENT_FULL
+    damage.initialized = false;
+#endif
+}
+
+static bool select_world_assets(void)
+{
+    if (!shoal_pack_select_scene(&sd_pack, world.scene))
+        return false;
+    shoal_bind_assets(&world, &sd_pack.assets);
+    if (!shoal_pack_sync_species(&sd_pack, &world))
+        return false;
+    shoal_pack_update_lighting(&sd_pack, &world, 0);
+    return true;
+}
 
 static bool try_open_sd_pack(void)
 {
-    if (!shoal_sdcard_mounted())
+    if (!shoal_sdcard_mounted()) {
+        use_fallback();
         return false;
+    }
 #if CONFIG_IDF_TARGET_ESP32P4
-    // P4 has 32 MB PSRAM: cache habitats & species for instant 0 ms switching!
+    // P4 can retain multiple habitats and species in PSRAM.
     const bool cache_all = true;
 #else
-    // S31 has 16 MB PSRAM: active-only on-demand budget (~5-8 MB active, plenty of headroom).
+    // S31 keeps the active habitat and stock in its 16 MiB PSRAM.
     const bool cache_all = false;
 #endif
     assets_suspended = true;
@@ -199,20 +220,20 @@ static bool try_open_sd_pack(void)
         shoal_pack_close(&sd_pack);
         using_sd_pack = false;
     }
+    free_procedural_fallback();
     if (shoal_pack_open(&sd_pack, SHOAL_SD_PACK_DIR, board_alloc, board_free, cache_all)) {
         using_sd_pack = true;
-        free_procedural_fallback();
         ShoalConfig cfg = {.school_size = sd_pack.loaded_v2 ? 7 : shoal_default_config.school_size,
                            .cruise_speed = shoal_default_config.cruise_speed};
         shoal_init(&world, 0x53484f41u, &cfg);
         shoal_bind_assets(&world, &sd_pack.assets);
         if (sd_pack.loaded_v2)
-            shoal_set_stock(&world, 1); // Start with EXOTIC Showcase on Wood!
+            shoal_set_stock(&world, 1); // Start with the freshwater showcase stock.
         shoal_pack_load_state(&sd_pack, &world);
-        shoal_pack_select_scene(&sd_pack, world.scene);
-        shoal_bind_assets(&world, &sd_pack.assets);
-        shoal_pack_sync_species(&sd_pack, &world);
-        shoal_pack_update_lighting(&sd_pack, &world, 0);
+        if (!select_world_assets()) {
+            ESP_LOGW(TAG, "Cannot load the saved habitat or stock");
+            goto fallback;
+        }
 #if !CONFIG_SHOAL_PRESENT_FULL
         damage.initialized = false;
 #endif
@@ -222,6 +243,8 @@ static bool try_open_sd_pack(void)
         assets_suspended = false;
         return true;
     }
+fallback:
+    use_fallback();
     assets_suspended = false;
     ESP_LOGW(TAG, "No pack found in %s; using fallback visuals", SHOAL_SD_PACK_DIR);
     return false;
@@ -232,10 +255,17 @@ static void sync_sd_for_world(void)
     if (!using_sd_pack)
         return;
     assets_suspended = true;
-    shoal_pack_select_scene(&sd_pack, world.scene);
-    shoal_bind_assets(&world, &sd_pack.assets);
-    shoal_pack_sync_species(&sd_pack, &world);
-    shoal_pack_update_lighting(&sd_pack, &world, 0);
+    if (!select_world_assets()) {
+        ESP_LOGW(TAG, "Cannot load habitat %d or stock %d", world.scene, world.stock);
+        int previous = sd_pack.active_scene;
+        if (previous >= 0 && previous != world.scene) {
+            shoal_set_scene(&world, previous);
+            if (!select_world_assets())
+                use_fallback();
+        } else {
+            use_fallback();
+        }
+    }
 #if !CONFIG_SHOAL_PRESENT_FULL
     damage.initialized = false;
 #endif
@@ -249,10 +279,13 @@ static void handle_sdstat(const char *rel)
         return;
     }
     char path[256];
-    snprintf(path, sizeof(path), "%s/%s", SHOAL_SD_PACK_DIR, rel);
+    if (!shoal_sdcard_pack_path(rel, path, sizeof(path))) {
+        console_write_str("SDSTAT ERR\n");
+        return;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) {
-        console_write_str("SDSTAT MISSING\n");
+        console_write_str(errno == ENOENT ? "SDSTAT MISSING\n" : "SDSTAT ERR\n");
         return;
     }
     uint8_t *buf = board_alloc(8192, false);
@@ -264,11 +297,16 @@ static void handle_sdstat(const char *rel)
     size_t total = 0, r;
     uint32_t crc = 0;
     while ((r = fread(buf, 1, 8192, f)) > 0) {
-        crc = crc32_update(crc, buf, r);
+        crc = esp_crc32_le(crc, buf, r);
         total += r;
     }
+    bool failed = ferror(f);
     fclose(f);
     board_free(buf);
+    if (failed) {
+        console_write_str("SDSTAT ERR\n");
+        return;
+    }
     char reply[64];
     snprintf(reply, sizeof(reply), "SDSTAT %u %08" PRIx32 "\n", (unsigned)total, crc);
     console_write_str(reply);
@@ -279,17 +317,12 @@ static void handle_sdput(const char *args)
     char rel[160] = {0};
     unsigned long size = 0;
     unsigned long expected_crc = 0;
-    if (sscanf(args, "%159s %lu %lx", rel, &size, &expected_crc) != 3 || !shoal_sdcard_mounted() ||
-        strstr(rel, "..")) {
+    char extra;
+    if (sscanf(args, "%159s %lu %lx %c", rel, &size, &expected_crc, &extra) != 3 || !shoal_sdcard_mounted()) {
         console_write_str("SDPUT_ERR ARGS\n");
         return;
     }
-    char full[256], part[264];
-    snprintf(full, sizeof(full), "%s/%s", SHOAL_SD_PACK_DIR, rel);
-    snprintf(part, sizeof(part), "%s.tmp", full);
-    shoal_sdcard_mkdir_p(full);
-
-    FILE *f = fopen(part, "wb");
+    FILE *f = shoal_sdcard_begin_upload(rel);
     if (!f) {
         console_write_str("SDPUT_ERR OPEN\n");
         return;
@@ -298,7 +331,7 @@ static void handle_sdput(const char *args)
     uint8_t *buf = board_alloc(CHUNK + 4, false);
     if (!buf) {
         fclose(f);
-        remove(part);
+        shoal_sdcard_finish_upload(rel, false);
         console_write_str("SDPUT_ERR MEM\n");
         return;
     }
@@ -320,7 +353,7 @@ static void handle_sdput(const char *args)
             }
             uint32_t sent_crc = (uint32_t)buf[want] | ((uint32_t)buf[want + 1] << 8) |
                                 ((uint32_t)buf[want + 2] << 16) | ((uint32_t)buf[want + 3] << 24);
-            uint32_t calc = crc32_update(0, buf, want);
+            uint32_t calc = esp_crc32_le(0, buf, want);
             if (calc != sent_crc) {
                 console_write_str("NAK\n");
                 continue;
@@ -329,7 +362,7 @@ static void handle_sdput(const char *args)
                 ok = false;
                 break;
             }
-            file_crc = crc32_update(file_crc, buf, want);
+            file_crc = esp_crc32_le(file_crc, buf, want);
             received += want;
             block_ok = true;
             console_write_str("ACK\n");
@@ -340,23 +373,12 @@ static void handle_sdput(const char *args)
             break;
         }
     }
-    fclose(f);
+    if (fclose(f) != 0)
+        ok = false;
     board_free(buf);
-
-    if (ok && file_crc == (uint32_t)expected_crc) {
-        remove(full);
-        if (rename(part, full) == 0) {
-            console_write_str("SDPUT_OK\n");
-        } else {
-            remove(part);
-            console_write_str("SDPUT_ERR RENAME\n");
-        }
-    } else {
-        remove(part);
-        char err[64];
-        snprintf(err, sizeof(err), "SDPUT_ERR CRC %08" PRIx32 "\n", file_crc);
-        console_write_str(err);
-    }
+    bool verified = ok && file_crc == (uint32_t)expected_crc;
+    bool installed = shoal_sdcard_finish_upload(rel, verified);
+    console_write_str(installed ? "SDPUT_OK\n" : verified ? "SDPUT_ERR RENAME\n" : "SDPUT_ERR VERIFY\n");
     assets_suspended = false;
 }
 
@@ -398,11 +420,7 @@ static void process_line(const char *line)
     if (!strcmp(line, "sdreload")) {
         if (!shoal_sdcard_mounted())
             shoal_sdcard_mount();
-        if (!try_open_sd_pack()) {
-#if !CONFIG_SHOAL_ASSETS_FLASH
-            build_procedural_fallback();
-#endif
-        }
+        console_write_str(try_open_sd_pack() ? "SDRELOAD OK\n" : "SDRELOAD FALLBACK\n");
         return;
     }
 #if !CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -455,12 +473,20 @@ static void process_line(const char *line)
         return;
     }
     if (!strncmp(line, "food ", 5)) {
-        world.food_kind = (uint8_t)(atoi(line + 5) % SHOAL_FOOD_KINDS);
+        const char *value = line + 5;
+        int kind;
+        if (!coordinate(&value, SHOAL_FOOD_KINDS, &kind) || *value)
+            return;
+        world.food_kind = (uint8_t)kind;
         ESP_LOGI(TAG, "food_kind=%u", (unsigned)world.food_kind);
         return;
     }
     if (!strncmp(line, "light ", 6)) {
-        world.light_mode = (ShoalLightMode)(atoi(line + 6) % SHOAL_LIGHT_MODES);
+        const char *value = line + 6;
+        int mode;
+        if (!coordinate(&value, SHOAL_LIGHT_MODES, &mode) || *value)
+            return;
+        world.light_mode = (ShoalLightMode)mode;
         if (using_sd_pack)
             shoal_pack_update_lighting(&sd_pack, &world, 0);
 #if !CONFIG_SHOAL_PRESENT_FULL
@@ -486,7 +512,11 @@ static void process_line(const char *line)
     }
     if (!strncmp(line, "cam ", 4)) {
         float cx = 0.f, cy = 0.f;
-        sscanf(line + 4, "%f %f", &cx, &cy);
+        char trailing;
+        if (sscanf(line + 4, "%f %f %c", &cx, &cy, &trailing) != 2 || !isfinite(cx) || !isfinite(cy)) {
+            ESP_LOGW(TAG, "cam requires two finite coordinates");
+            return;
+        }
         shoal_set_camera(&world, cx, cy);
         ESP_LOGI(TAG, "cam target_x=%.2f target_y=%.2f", world.cam_target_x, world.cam_target_y);
         return;
@@ -785,12 +815,7 @@ void app_main(void)
         .stock_count = SHOAL_STOCKS,
     };
 #endif
-    shoal_init(&world, 0x53484f41u, &shoal_default_config);
-    if (!try_open_sd_pack()) {
-#if !CONFIG_SHOAL_ASSETS_FLASH
-        build_procedural_fallback();
-#endif
-    }
+    try_open_sd_pack();
 
     esp_gsp_handle_t ui;
     esp_gsp_config_t app = gsp_bundle_config();
