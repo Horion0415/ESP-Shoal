@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Compile unified ESP-Shoal v3 3D-Glass-Aquarium SD-card & Studio packs (SHP2 / SHH2 / SHLY / SHL5).
-
-Outputs into assets/v2/ (ready to copy directly to /sdcard/shoal/ on P4/S31 or run in Studio):
-  pack.bin, pack.json
-  habitats/<id>/{plate.rgb565, mid.lay, fore.lay, mask.bin, habitat.bin}
-  species/<id>.sh5  (all 18 freshwater & marine species!)
-"""
+"""Compile ESP-Shoal artwork into assets/pack for Studio and microSD."""
 
 from pathlib import Path
 import argparse
@@ -20,7 +14,7 @@ from pack_fish import turn_references, axial_pose, encode_pose, motion_row
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
 DIORAMA = ASSETS / "diorama"
-OUT = ASSETS / "v2"
+OUT = ASSETS / "pack"
 W_PLATE, H_PLATE = 1024, 600
 W_WIDE = 1120
 ANGLES, PHASES = 11, 8
@@ -59,7 +53,7 @@ SPECIES_CATALOG = [
     ("blue-tang",     "BTANG",   "blue-tang.png",     144, 88,  9.2, SP_MARINE | SP_SCHOOLING | SP_CENTERPIECE,  1, 0x0F, 1.08, 1.18, 0.92, None),
     ("yellow-tang",   "YTANG",   "yellow-tang.png",   144, 92,  8.6, SP_MARINE | SP_SCHOOLING | SP_CENTERPIECE,  2, 0x0F, 1.02, 1.14, 0.90, None),
     ("anthias",       "ANTHIAS", "anthias.png",       128, 72,  8.4, SP_MARINE | SP_SCHOOLING,                1, 0x0B, 1.14, 0.88, 1.08, None),
-    # v3 Showcase & Reef biodiversity expansion (18 species total!)
+    # Additional freshwater and reef species.
     ("electric-ram",  "RAM",     "electric-ram.png",  136, 86,  9.2, SP_CENTERPIECE | SP_CAN_BREED,           3, 0x0F, 0.78, 0.98, 0.96, None),
     ("koi",           "KOI",     "koi.png",           152, 78, 11.4, SP_CENTERPIECE | SP_SURFACE_BREATHER,    1, 0x0F, 0.72, 1.24, 1.10, None),
     ("moorish-idol",  "IDOL",    "moorish-idol.png",  148, 112, 6.4, SP_MARINE | SP_CENTERPIECE,              1, 0x0F, 0.68, 1.22, 0.78, None),
@@ -716,7 +710,7 @@ def main():
 
     (OUT / "pack.bin").write_bytes(buf)
     (OUT / "pack.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"\nPacked ESP-Shoal v3 3D-Glass-Aquarium SD pack: {len(HABITATS_CATALOG)} habitats, "
+    print(f"\nPacked ESP-Shoal assets: {len(HABITATS_CATALOG)} habitats, "
           f"{len(SPECIES_CATALOG)} species, {len(STOCKS_CATALOG)} stocks -> {total_bytes / (1024*1024):.2f} MiB in {OUT}")
 
 

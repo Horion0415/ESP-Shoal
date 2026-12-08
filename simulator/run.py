@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def default_assets_dir():
-    v2 = ROOT / "assets/v2"
-    return v2 if (v2 / "pack.bin").is_file() else ROOT / "assets"
+    pack = ROOT / "assets/pack"
+    return pack if (pack / "pack.bin").is_file() else ROOT / "assets"
 
 
 class StudioHandler(SimpleHTTPRequestHandler):
@@ -260,7 +260,7 @@ def main():
         "--assets-dir",
         type=Path,
         default=default_assets_dir(),
-        help="directory of packed v2 or legacy aquarium assets",
+        help="directory containing an aquarium pack or embedded-format artwork",
     )
     parser.add_argument(
         "--scenario", type=Path, help="run an official GSP scenario and exit"

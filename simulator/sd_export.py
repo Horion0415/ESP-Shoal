@@ -10,7 +10,7 @@ from pathlib import Path
 def export_pack(source, target, checker, export_root):
     source = Path(source).resolve()
     if not (source / "pack.bin").is_file():
-        raise ValueError("Select a v2 asset pack to export to microSD.")
+        raise ValueError("Select an aquarium pack containing pack.bin to export to microSD.")
     dest = Path(target).expanduser() if target else export_root / "sdcard/shoal"
     if dest.is_symlink():
         raise ValueError("Choose a new or empty destination directory.")

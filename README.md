@@ -1,11 +1,11 @@
-# ESP-Shoal v2
+# ESP-Shoal
 
 A **1024 × 600** biomimetic freshwater & marine coral reef aquarium for **ESP32-P4**, **ESP32-S31**, and **ESP-Shoal Studio**, a desktop aquarium built on the official ESP-GSP simulator.
 
 The boards and Studio run the same fixed-step C simulation and RGB565 renderer. Depth-dependent lighting, soft foreground occlusion, shadows and multi-view fish give the tank its sense of depth. All four stock habitats include animated background patches. The aquarium loads its habitat and fish artwork from a FAT32 microSD pack.
 
-![ESP-Shoal v2 Wood Showcase](docs/preview-showcase.jpg)
-![ESP-Shoal v2 Coral Reef](docs/preview-reef.jpg)
+![ESP-Shoal Wood Showcase](docs/preview-showcase.jpg)
+![ESP-Shoal Coral Reef](docs/preview-reef.jpg)
 
 ## Highlights
 
@@ -65,16 +65,16 @@ idf.py -B build-flash -D SDKCONFIG=build-flash/sdkconfig -D 'SDKCONFIG_DEFAULTS=
 idf.py --preview -B build-flash-s31 -D SDKCONFIG=build-flash-s31/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.flash' -D IDF_TARGET=esp32s31 build
 ```
 
-### Sync the v2 Asset Pack to microSD
+### Sync the Asset Pack to microSD
 
-Copy the contents of `assets/v2/` to `/shoal/` at the card root. To sync over serial instead, use the port for your board and install `pyserial` if you are outside the ESP-IDF Python environment.
+Copy the contents of `assets/pack/` to `/shoal/` at the card root. To sync over serial instead, use the port for your board and install `pyserial` if you are outside the ESP-IDF Python environment.
 
 ```sh
 # ESP32-P4 (USB-Serial/JTAG)
-python3 tools/sync_sdcard.py --port /dev/ttyACM4 --pack assets/v2
+python3 tools/sync_sdcard.py --port /dev/ttyACM4 --pack assets/pack
 
 # ESP32-S31 (UART with temporary baud boost)
-python3 tools/sync_sdcard.py --port /dev/ttyUSB2 --fast-baud 921600 --pack assets/v2
+python3 tools/sync_sdcard.py --port /dev/ttyUSB2 --fast-baud 921600 --pack assets/pack
 ```
 
 Serial commands include `scene [n]`, `stock [n]`, `mode`, `food 0..3`, `light 0..4`, `diffuser 0/1`, `algae 0/1`, `visitor`, `breed`, `spawn N`, `hud 0/1`, `feed x y`, `startle x y`, `cam x y`, `parallax 0/1`, `save`, `load`, `sdinfo`, `sdls`, `sdreload`, `rate 30/60`, and `pclk M` (S31).

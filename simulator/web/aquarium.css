@@ -56,7 +56,7 @@ main {
   align-items: center;
   gap: 10px;
 }
-.brand .ver {
+.brand em {
   font: 500 11px/1 ui-monospace, monospace;
   font-style: normal;
   color: var(--amber);

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#132923" />
-    <title>栖流 Studio · ESP-Shoal v2</title>
+    <title>栖流 Studio · ESP-Shoal</title>
     <link rel="icon" type="image/png" href="tetra.png" />
     <link rel="stylesheet" href="aquarium.css" />
     <script type="module" src="aquarium.js"></script>
@@ -13,7 +13,7 @@
     <header class="mast">
       <a class="brand" href="./" aria-label="栖流首页"
         ><span class="logo" aria-hidden="true">≋</span> ESP-Shoal
-        <em class="ver">Studio v2</em></a
+        <em>Studio</em></a
       >
       <div class="mast-right">
         <span class="telemetry-pill" id="perf-pill" title="C 渲染耗时与 GSP 局部脏面积"></span>
@@ -70,7 +70,7 @@
 
       <div class="desk">
         <div class="settings">
-          <button data-control="50" title="切换造景（含全新热带珊瑚礁缸）">换造景</button>
+          <button data-control="50" title="切换淡水或珊瑚礁造景">换造景</button>
           <button data-control="150" title="轮换主题鱼群">换鱼群</button>
           <button data-control="250" title="投喂、敲击、45 秒觅食挑战">换玩法</button>
           <button id="btn-visitor" disabled title="召唤当前水域稀有访客（牛鲨/蓝点鳐鱼）">
@@ -198,7 +198,7 @@
               </div>
             </div>
             <div class="ctrl-card wide">
-              <label>双板实时渲染预算诊断（P4 60FPS / S31 42Hz+ 参考）</label>
+              <label>模拟器渲染耗时与刷新面积</label>
               <div class="budget-bars">
                 <div class="bar-item">
                   <span>Host 渲染耗时</span>
@@ -228,7 +228,7 @@
               <p class="small-note" id="pack-summary">正在读取资源包信息...</p>
             </div>
             <div class="ctrl-card wide">
-              <label>一键导出 P4 / S31 SD 卡资源包（拷入 FAT32 根目录 <code>/shoal</code>）</label>
+              <label>导出素材包到 FAT32 卡上的 <code>/shoal</code> 目录</label>
               <div class="export-row">
                 <input
                   id="sd-target"
@@ -473,7 +473,7 @@
       </section>
 
       <footer>
-        <span>ESP-Shoal v2 <b>/</b> Native ESP-GSP Studio</span>
+        <span>ESP-Shoal <b>/</b> Native ESP-GSP Studio</span>
         <a href="https://github.com/Horion0415/ESP-Shoal">项目仓库 ↗</a>
       </footer>
     </main>

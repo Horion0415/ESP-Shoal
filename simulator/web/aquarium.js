@@ -463,7 +463,7 @@ async function loadManifest() {
 
   const totalKb = (manifest.species || []).reduce((acc, s) => acc + (s.bytes || 0), 0) / 1024;
   byId("pack-summary").textContent =
-    `当前资源包 v${manifest.version || 1}：${(manifest.habitats || []).length} 套造景 · ${(manifest.species || []).length} 种鱼（图集 ${(totalKb / 1024).toFixed(2)} MiB）· 目录：${manifest.assets_dir || ""}`;
+    `当前资源包：${(manifest.habitats || []).length} 套造景 · ${(manifest.species || []).length} 种鱼（图集 ${(totalKb / 1024).toFixed(2)} MiB）· 目录：${manifest.assets_dir || ""}`;
 }
 
 function syncUI(st) {

@@ -129,7 +129,7 @@ static void check_required_allocations(ShoalPack *pack)
         CHECK(unavailable_size > 0);
         for (int cache_all = 0; cache_all <= 1; ++cache_all) {
             ShoalPack candidate;
-            CHECK(!shoal_pack_open(&candidate, "assets/v2", counted_alloc, counted_free, cache_all != 0));
+            CHECK(!shoal_pack_open(&candidate, "assets/pack", counted_alloc, counted_free, cache_all != 0));
             CHECK(live_allocations == baseline);
         }
         unavailable_size = 0;
@@ -216,7 +216,7 @@ int main(int argc, char **argv)
 
     // 1. Test on-demand PSRAM budget mode (S31 mode: cache_all = false)
     ShoalPack pack;
-    CHECK(shoal_pack_open(&pack, "assets/v2", counted_alloc, counted_free, false));
+    CHECK(shoal_pack_open(&pack, "assets/pack", counted_alloc, counted_free, false));
     check_active_scene_failure(&pack);
     check_formats(&pack);
     check_required_allocations(&pack);
@@ -310,6 +310,6 @@ int main(int argc, char **argv)
     CHECK(live_allocations == 0);
     free(full);
     free(tiles);
-    puts("ESP-Shoal v2 pack (4 habitats, 18 SHL5 species, Reef biome, soft depth, circadian, save/load) passed!");
+    puts("Asset pack, lighting and persistence checks passed.");
     return 0;
 }

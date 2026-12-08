@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Sync an ESP-Shoal v2 asset pack directly to a board's microSD card over serial."""
+"""Sync an ESP-Shoal asset pack directly to a board's microSD card over serial."""
 
 import argparse
 import struct
@@ -167,10 +167,10 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--port", required=True, help="Board serial port (e.g. /dev/ttyACM4)")
+    p.add_argument("--port", required=True, help="Board serial port")
     p.add_argument("--baud", type=int, default=115200)
     p.add_argument("--fast-baud", type=int, default=0, help="Temporarily boost UART baud rate during sync")
-    p.add_argument("--pack", type=Path, default=Path(__file__).resolve().parents[1] / "assets/v2")
+    p.add_argument("--pack", type=Path, default=Path(__file__).resolve().parents[1] / "assets/pack")
     p.add_argument("--no-reload", action="store_true")
     args = p.parse_args()
     sync_pack(args.port, args.baud, args.pack.resolve(), reload_after=not args.no_reload, fast_baud=args.fast_baud)

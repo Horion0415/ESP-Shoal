@@ -1,10 +1,10 @@
-# Aquarium assets (ESP-Shoal v2)
+# Aquarium assets (ESP-Shoal)
 
 The original fish, habitat and wildlife artwork is provided under the repository’s Apache-2.0 license. The stock SD pack contains 4 habitats, 18 species and 14 stock presets.
 
-## Unified v2 Pack Layout (`assets/v2/` → `/sdcard/shoal/`)
+## Pack layout (`assets/pack/` → `/sdcard/shoal/`)
 
-`tools/pack_shoal.py` compiles all editable artwork into a self-contained, zero-recompile pack readable by both **ESP-Shoal Studio** (`--assets-dir assets/v2`) and **ESP32-P4 / ESP32-S31** (`/sdcard/shoal/`):
+`tools/pack_shoal.py` compiles all editable artwork into a self-contained, zero-recompile pack readable by both **ESP-Shoal Studio** (`--assets-dir assets/pack`) and **ESP32-P4 / ESP32-S31** (`/sdcard/shoal/`):
 
 - `pack.bin` (`SHP2` binary manifest) & `pack.json` (Studio UI metadata)
 - `habitats/<id>/`:
@@ -22,7 +22,7 @@ The original fish, habitat and wildlife artwork is provided under the repository
 ```sh
 python -m pip install -r tools/requirements.txt
 python tools/pack_fauna.py    # Freshwater & marine wildlife (turtle, shark, anemone, jellyfish, stingray, shrimp, snail, fern)
-python tools/pack_shoal.py    # Full 4-habitat, 18-species v2 SD pack -> assets/v2/
+python tools/pack_shoal.py    # Full 4-habitat, 18-species SD pack -> assets/pack/
 ```
 
 Legacy packers (`pack_fish.py`, `pack_habitat.py`, `pack_life.py`, `pack_water.py`) remain available when rebuilding Flash-embedded fallback material.

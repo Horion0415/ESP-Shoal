@@ -61,7 +61,7 @@ static int compare_leaves(const Shoal *a, const Shoal *b, const ShoalAssets *ass
 int main(void)
 {
     ShoalPack pack;
-    CHECK(shoal_pack_open(&pack, "assets/v2", NULL, NULL, false));
+    CHECK(shoal_pack_open(&pack, "assets/pack", NULL, NULL, false));
     float drift[4];
     int smallest_visible = SHOAL_MOTES;
     unsigned min_tip = 99999, max_root = 0;

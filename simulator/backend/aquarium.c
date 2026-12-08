@@ -375,7 +375,7 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     if (school_size)
         config.school_size = atoi(school_size);
     else if (pack->loaded_v2)
-        config.school_size = 9; // Showcase a vibrant 10-fish v2 ecosystem by default!
+        config.school_size = 9; // One additional bottom feeder completes the stock.
 
     shoal_init(&world, seed ? (uint32_t)strtoul(seed, NULL, 0) : 0x53484f41u, &config);
     shoal_bind_assets(&world, &pack->assets);
@@ -404,7 +404,7 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     int period_ms = fps && atoi(fps) == 30 ? 33 : 16;
     timer = esp_gsp_timer_create(ui, period_ms, tick, NULL);
     fprintf(stderr, "ESP-Shoal: GSP canvas 1024x600, %u fish, %s, seed 0x%08x\n",
-            world.count, pack->loaded_v2 ? "v2-pack" : "v1-legacy",
+            world.count, pack->loaded_v2 ? "indexed pack" : "embedded artwork",
             seed ? (uint32_t)strtoul(seed, NULL, 0) : 0x53484f41u);
     if (!timer)
         return ESP_GSP_ERR_NO_MEM;
