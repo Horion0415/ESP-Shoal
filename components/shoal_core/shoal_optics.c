@@ -229,11 +229,9 @@ void shoal_optics_sample_env(const uint16_t *plate, int cx, int cy, uint8_t out_
     shoal_optics_sample_env_wide(plate, 1024, 0, cx, cy, out_rgb);
 }
 
-void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
-                               const ShoalWaterOptics *optics,
-                               const ShoalLightingState *light,
-                               const uint8_t env_rgb[3],
-                               float z, float y, bool albino)
+static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
+                         const ShoalWaterOptics *optics, const ShoalLightingState *light,
+                         const uint8_t env_rgb[3], float z, float y, bool albino, bool fish)
 {
     // Depth distance d in [0, 1]: 0 = right at front glass (z=+152), 1 = back wall (z=-152).
     float d = clampf((140.0f - z) * (1.0f / 292.0f), 0.0f, 1.0f);
@@ -241,9 +239,6 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
     float v_light = 1.09f - 0.25f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
-    // Beer-Lambert underwater wavelength absorption + film-VFX black-level veil matching:
-    // Real water scatters a minimum ambient veil even on foreground creatures so dark stripes never
-    // punch through darker than the deepest real underwater shadows in the tank!
     float min_veil = optics->is_marine ? 0.115f : (optics->fog_strength > 165 ? 0.155f : 0.105f);
     float fog_base = d * d * 0.45f + d * 0.55f;
     float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.48f, 0.0f, 0.60f);
@@ -257,9 +252,18 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
     mul_g = clampi(mul_g, 48, 310);
     mul_b = clampi(mul_b, 56, 310);
 
-    // Rich local environment bounce coupling (19-30% real background wrap so creatures sit INSIDE the water!)
     int env_w = 48 + (int)(d * 28.0f);
     int fog_w = (int)(fog_amt * 256.0f + 0.5f);
+    int desat = 30 + (int)(d * 32.0f);
+    int fill = 0;
+    if (fish) {
+        // Direct light on scales preserves markings that would otherwise take on the backdrop color.
+        env_w = 12 + (int)(d * 19.0f);
+        fog_w = (fog_w * 5) / 8;
+        desat = 6 + (int)(d * 22.0f);
+        fill = (int)((1.0f - 0.30f * d) * (166 - (light->night_factor * 3) / 5));
+    }
+    int sat_keep = 256 - desat;
     int keep_w = 256 - fog_w - env_w;
     if (keep_w < 68) {
         env_w = 256 - fog_w - 68;
@@ -283,13 +287,17 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
         int g = (g6 << 2) | (g6 >> 4);
         int b = (b5 << 3) | (b5 >> 2);
 
-        // Depth-aware underwater chroma harmonization (~12% near -> ~24% deep behind hardscape)
-        int desat = 30 + (int)(d * 32.0f);
-        int sat_keep = 256 - desat;
         int lum = (r * 77 + g * 150 + b * 29) >> 8;
         r = (r * sat_keep + lum * desat) >> 8;
         g = (g * sat_keep + lum * desat) >> 8;
         b = (b * sat_keep + lum * desat) >> 8;
+
+        // A midtone lift leaves black markings and bright scale highlights intact.
+        if (fill) {
+            r += (r * (255 - r) * fill) >> 16;
+            g += (g * (255 - g) * fill) >> 16;
+            b += (b * (255 - b) * fill) >> 16;
+        }
 
         // Apply water ambient + circadian light
         r = (r * mul_r) >> 8;
@@ -306,6 +314,22 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
         if ((unsigned)b > 255u) b = b < 0 ? 0 : 255;
         lit_pal[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
     }
+}
+
+void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
+                               const ShoalWaterOptics *optics,
+                               const ShoalLightingState *light,
+                               const uint8_t env_rgb[3],
+                               float z, float y, bool albino)
+{
+    bake_palette(raw_pal, lit_pal, count, optics, light, env_rgb, z, y, albino, false);
+}
+
+void shoal_optics_bake_fish_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
+                                    const ShoalWaterOptics *optics, const ShoalLightingState *light,
+                                    const uint8_t env_rgb[3], float z, float y, bool albino)
+{
+    bake_palette(raw_pal, lit_pal, count, optics, light, env_rgb, z, y, albino, true);
 }
 
 SHOAL_IRAM void shoal_optics_grade_plate_rows_wide(const uint16_t *raw_plate, int plate_w, int src_ox,

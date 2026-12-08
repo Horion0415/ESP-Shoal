@@ -62,6 +62,11 @@ void shoal_optics_bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int c
                                const uint8_t env_rgb[3],
                                float z, float y, bool albino);
 
+// Apply direct scale lighting to fish and fry at their current depth.
+void shoal_optics_bake_fish_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
+                                    const ShoalWaterOptics *optics, const ShoalLightingState *light,
+                                    const uint8_t env_rgb[3], float z, float y, bool albino);
+
 // Fast SWAR RGB565 blend (alpha 0..15; 0=bg, 15=fg).
 static inline uint16_t shoal_blend565(uint16_t fg, uint16_t bg, unsigned a)
 {

@@ -711,7 +711,7 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
         }
         uint8_t env_rgb[3];
         shoal_optics_sample_env_wide(plate, plate_w, src_ox, fx, fy, env_rgb);
-        shoal_optics_bake_palette(raw_pal, c->pal, 256, opt, light, env_rgb, f->z, f->y, f->albino);
+        shoal_optics_bake_fish_palette(raw_pal, c->pal, 256, opt, light, env_rgb, f->z, f->y, f->albino);
         c->time = world->time;
         c->plate = plate;
         c->raw_pal = raw_pal;
@@ -728,7 +728,7 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
     }
     uint8_t env_rgb[3];
     shoal_optics_sample_env_wide(plate, plate_w, src_ox, fx, fy, env_rgb);
-    shoal_optics_bake_palette(raw_pal, fallback_buf, 256, opt, light, env_rgb, f->z, f->y, f->albino);
+    shoal_optics_bake_fish_palette(raw_pal, fallback_buf, 256, opt, light, env_rgb, f->z, f->y, f->albino);
     return fallback_buf;
 }
 

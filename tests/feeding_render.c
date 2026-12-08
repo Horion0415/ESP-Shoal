@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal.h"
 #include "shoal_damage.h"
+#include "shoal_optics.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,8 +66,28 @@ static uint8_t *check_formats(uint8_t *current, size_t size)
     return legacy;
 }
 
+static void check_scale_lighting(void)
+{
+    const uint16_t markings[] = {0x2104, 0xeaca}; // Dark stripe and warm scales.
+    const uint8_t bounce[] = {35, 118, 98};
+    const ShoalWaterOptics *water = shoal_optics_preset(0);
+    ShoalLightingState day = shoal_optics_lighting(water, SHOAL_LIGHT_DAY, .25f);
+    ShoalLightingState night = shoal_optics_lighting(water, SHOAL_LIGHT_NIGHT, .25f);
+    uint16_t near[2], far[2], moonlit[2];
+    shoal_optics_bake_fish_palette(markings, near, 2, water, &day, bounce, 100, 280, false);
+    shoal_optics_bake_fish_palette(markings, far, 2, water, &day, bounce, -100, 280, false);
+    shoal_optics_bake_fish_palette(markings, moonlit, 2, water, &night, bounce, 100, 280, false);
+
+    int source_red_span = (markings[1] >> 11) - (markings[0] >> 11);
+    int far_red_span = (far[1] >> 11) - (far[0] >> 11);
+    CHECK(2 * far_red_span >= source_red_span);
+    CHECK((near[1] >> 11) > (far[1] >> 11));
+    CHECK((near[1] >> 11) > (moonlit[1] >> 11));
+}
+
 int main(void)
 {
+    check_scale_lighting();
     FILE *file = fopen("assets/fish-atlas.bin", "rb");
     CHECK(file && fseek(file, 0, SEEK_END) == 0);
     long length = ftell(file);
