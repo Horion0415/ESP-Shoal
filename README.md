@@ -1,6 +1,6 @@
 # ESP-Shoal
 
-A planted freshwater aquarium for ESP32-S31 and ESP32-P4. Fish turn, school and forage in three dimensions. Cherry shrimp search the substrate, nerite snails graze, and rooted plants sway in the current. Local refraction bends foliage and moves light across the bed. A fixed camera, depth masks and multi-angle fish sprites give the tank depth. The simulator and both boards run the same C simulation and RGB565 renderer on a **1024 × 600** ESP-GSP Canvas.
+A planted freshwater aquarium for ESP32-S31 and ESP32-P4. Fish turn, school and forage in three dimensions. Cherry shrimp search the substrate, nerite snails graze, and individual leaves bend in the current. Light follows the contours of the sand and rocks. A fixed camera, depth masks and multi-angle fish sprites give the tank depth. The simulator and both boards run the same C simulation and RGB565 renderer on a **1024 × 600** ESP-GSP Canvas.
 
 ![ESP-Shoal desktop aquarium](docs/preview.jpg)
 
@@ -60,6 +60,20 @@ idf.py --preview -p /dev/ttyUSB0 flash monitor
 
 Use the UART port for your board. A full flash installs the project's bootloader, partition table and application. The factory slot is `0x7f0000` bytes on a 16 MB flash configuration. Use `idf.py menuconfig` → **ESP-Shoal** to change the animation target. Serial commands include `scene`, `stock`, `mode`, `feed 500 180`, `startle 500 180`, `rate 30` and `rate 60`.
 
+The S31 defaults to triple-buffered partition rendering and a 36 MHz RGB pixel clock. LCD DMA uses 128-byte bursts with bounce buffers disabled. Code and read-only assets use PSRAM XIP. To update an existing S31 configuration, select **Triple-buffered partition rendering** and set **HX8282 pixel clock** to 36 in the ESP-Shoal menu. Double-buffered dirty-area rendering at 40 MHz is also available. The P4 uses MIPI-DSI and two 48-line GSP draw buffers.
+
+### Measured frame rates
+
+Measurements use the stock 1024 × 600 aquarium and a 60 FPS target. Board ranges cover two cycles through all three habitats with feeding and startle input.
+
+| Platform | Measured FPS | Measurement |
+| --- | ---: | --- |
+| GSP desktop simulator | 58.74 | 500 consecutive GSPF frames received on localhost in the mixed driftwood tank |
+| ESP32-P4 | 59.41–59.94 | Completed GSP frames in 10-second windows |
+| ESP32-S31 | 41.97–42.25 | Completed GSP frames with a 36 MHz RGB clock. The 95th-percentile frame interval was 24 ms in every 60 FPS window. |
+
+These figures measure software throughput. The S31 panel scans at approximately 42.2 Hz, measured at its VSYNC pin. Optical FPS was not measured.
+
 ## Make it yours
 
 | Change | Entry point |
@@ -67,14 +81,16 @@ Use the UART port for your board. A full flash installs the project's bootloader
 | Species mix, speed and schooling traits | [Fish catalog](components/shoal_core/shoal_catalog.c) |
 | Swimming, feeding and game rules | [Simulation](components/shoal_core/shoal.c) |
 | Shrimp, snails and plants | [Benthic life](components/shoal_core/shoal_life.c) |
-| Water movement and lighting | [Habitat patches](components/shoal_core/shoal_water.c) |
+| Leaf motion and underwater lighting | [Animation](components/shoal_core/shoal_water.c) and [editable leaf paths and light masks](tools/pack_water.py) |
 | Depth, occlusion or the tank controls | [RGB565 renderer](components/shoal_core/shoal_render.c) |
 | Artwork | [Asset guide](assets/README.md) |
 | New display or input hardware | [LCD adapter](main/shoal_display.c) and [touch driver](main/shoal_touch.c) |
 
+When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 380 KiB free on S31 and 393 KiB on P4.
+
 Both frontends compile [the same GSP scene](scenes/aquarium.json). The browser displays GSPF frames from the official simulator and sends pointer events to its C backend. The device binds the same renderer to a direct-draw Canvas. Its damage tracker submits the old and new bounds of moving objects, so the GSP presenter can keep the rest of the tank in its framebuffer. Fish advance in fixed 1/60-second steps. Water effects update in staggered patches, independently of the fish and the LCD scan rate.
 
-Run the host regression for feeding, occlusion, tiled rendering and retained-frame damage.
+Run the host regression for feeding, occlusion, fixed substrate geometry and partial redraws.
 
 ```sh
 cmake -S tests -B /tmp/shoal-tests
