@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#132923"><title>栖流 · ESP-Shoal</title>
+<link rel="icon" type="image/png" href="tetra.png">
+<link rel="stylesheet" href="aquarium.css"><script type="module" src="aquarium.js"></script>
+</head>
+<body>
+<header class="mast"><a class="brand" href="./" aria-label="栖流首页"><span class="logo" aria-hidden="true">≋</span> ESP-Shoal</a><span class="status" role="status"><i></i><span id="connection">连接模拟器中</span></span></header>
+<main>
+<div class="heading"><div><p class="eyebrow" lang="en">FRESHWATER AQUARIUM</p><h1>栖流<span>淡水生态缸</span></h1></div><button id="field" aria-expanded="false" aria-controls="guide">物种手记 <span aria-hidden="true">↗</span></button></div>
+<section class="exhibit" id="exhibit" aria-label="可互动水族箱">
+<canvas id="tank" width="1024" height="600" tabindex="0" aria-label="水草缸。点击水中与鱼群互动，按回车在中央互动。左上三键切换造景、鱼群和玩法。"></canvas>
+<div class="glass"><span class="resolution">1024 × 600</span><button id="focus" title="切换全屏" aria-label="切换全屏"><span class="fullscreen-icon" aria-hidden="true"></span></button></div>
+</section>
+<div class="desk"><div class="settings"><button data-control="50" title="沉木溪谷、河石浅滩、琥珀黑水">换造景</button><button data-control="150" title="轮换混养和六种主题鱼群">换鱼群</button><button data-control="250" title="投喂、敲击、45 秒觅食挑战">换玩法</button></div><div class="actions"><time id="elapsed">00:00</time><button id="feed" disabled>水中互动 <span>＋</span></button></div></div>
+<p class="instructions">轻点水中互动。<strong>FEED</strong> 投喂，<strong>KNOCK</strong> 轻敲玻璃，<strong>FORAGE</strong> 在 45 秒内让鱼群吃到 8 粒饵料。</p>
+<section id="guide" hidden aria-label="物种手记"><article><img src="tetra.png" alt="红绿灯鱼侧面"><div><small>NEON TETRA</small><h2>红绿灯鱼</h2><p>银蓝色纵带在转向时变窄。经常能在队尾看到追赶同伴的个体。</p></div></article>
+<article><img src="cherry-barb.png" alt="樱桃灯侧面"><div><small>CHERRY BARB</small><h2>樱桃灯</h2><p>暖红鱼身带有一条暗色侧线，在混养场景里游速稍快。</p></div></article>
+<article><img src="harlequin.png" alt="三角灯侧面"><div><small>HARLEQUIN RASBORA</small><h2>三角灯</h2><p>黑色楔形斑让它在鱼群交错时仍然容易辨认。</p></div></article>
+<article><img src="honey-gourami.png" alt="蜜丽丽侧面"><div><small>HONEY GOURAMI</small><h2>蜜丽丽</h2><p>金黄色、体形高，习惯缓游，群落里的其他鱼会从它身旁经过。</p></div></article>
+<article><img src="cory.png" alt="青铜鼠鱼侧面"><div><small>BRONZE CORY</small><h2>青铜鼠鱼</h2><p>沿底砂短程移动，停下来搜索下沉的饵粒。</p></div></article>
+<article><img src="panda-cory.png" alt="熊猫鼠鱼侧面"><div><small>PANDA CORY</small><h2>熊猫鼠鱼</h2><p>辨认眼部和尾柄的黑斑，在浅色底砂上尤其明显。</p></div></article></section>
+<footer><span>ESP-Shoal <b>/</b> GSP Simulator</span><a href="https://github.com/Horion0415/ESP-Shoal">项目仓库 ↗</a></footer>
+</main>
+</body></html>
