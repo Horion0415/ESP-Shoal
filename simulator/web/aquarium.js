@@ -18,9 +18,12 @@ for (let n = 0; n < 65536; n++) {
 let socket,
   started = 0,
   firstFrame = false,
-  requestId = 1;
+  requestId = 1,
+  rateStart = 0,
+  received = 0;
 function status(label, ready) {
   byId("connection").textContent = label;
+  if (!ready) byId("frame-rate").textContent = "";
   byId("connection").parentElement.classList.toggle("ready", ready);
   byId("feed").disabled = !ready;
   document
@@ -79,8 +82,11 @@ function readFrame(data) {
   }
   if (!firstFrame) {
     firstFrame = true;
-    started = performance.now();
+    started = rateStart = performance.now();
+    received = 0;
     status("实时观察中", true);
+  } else {
+    received++;
   }
 }
 function connect() {
@@ -171,7 +177,14 @@ byId("focus").onclick = async () => {
 };
 setInterval(() => {
   if (firstFrame) {
-    const sec = Math.floor((performance.now() - started) / 1000);
+    const now = performance.now();
+    const windowMs = now - rateStart;
+    if (windowMs >= 2000) {
+      byId("frame-rate").textContent = " · " + Math.round((received * 1000) / windowMs) + " FPS";
+      received = 0;
+      rateStart = now;
+    }
+    const sec = Math.floor((now - started) / 1000);
     byId("elapsed").textContent = [Math.floor(sec / 60), sec % 60]
       .map((n) => String(n).padStart(2, "0"))
       .join(":");

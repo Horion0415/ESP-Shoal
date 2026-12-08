@@ -25,7 +25,6 @@ menu "ESP-Shoal"
             two panel framebuffers. Full mode repaints the complete frame.
         config SHOAL_PRESENT_PARTIAL
             bool "Triple-buffered partition rendering"
-            depends on IDF_TARGET_ESP32P4
         config SHOAL_PRESENT_DIRECT
             bool "Double-buffered dirty-area rendering"
         config SHOAL_PRESENT_FULL
@@ -35,8 +34,11 @@ menu "ESP-Shoal"
         int "HX8282 pixel clock (MHz)"
         depends on IDF_TARGET_ESP32S31
         range 25 51
+        default 36 if SHOAL_PRESENT_PARTIAL
         default 40
         help
             Lower the scan clock when the RGB panel drifts under PSRAM load.
-            The panel scans 1344 x 635 clock periods per frame.
+            The panel scans 1344 x 635 clock periods per frame. The S31
+            triple-buffered path uses 36 MHz to leave bandwidth for full
+            scene changes.
 endmenu

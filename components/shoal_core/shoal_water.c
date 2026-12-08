@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_water.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
     int16_t x, y, w, h;
-    int8_t strength, lean;
-} WaterPatch;
+    uint32_t offset;
+} LeafPose;
 
-// Three anchored leaf/root groups, two illuminated surfaces, then the surface film.
-static const WaterPatch water[SHOAL_SCENES][SHOAL_WATER_PATCHES] = {
-    {{170,174,151,163,7,15}, {18,172,113,132,5,-9}, {709,36,133,143,5,12},
-     {297,505,174,67,19,2}, {603,528,166,60,17,8}, {569,4,182,66,12,0}},
-    {{880,142,144,201,9,-22}, {482,247,86,75,4,-6}, {12,145,70,56,4,5},
-     {61,144,171,79,20,-12}, {611,400,205,83,26,7}, {474,1,234,66,16,0}},
-    {{427,160,147,183,6,34}, {838,87,110,160,-5,8}, {934,259,87,149,-4,6},
-     {254,422,165,78,16,-4}, {526,407,150,68,14,8}, {414,0,205,72,10,0}},
-};
+typedef struct {
+    int16_t x, y, w, h;
+    const uint16_t *rows;
+    const uint8_t *map;
+} LightMap;
+
+#include "shoal_water_data.inc"
 
 static const int8_t sine[256] = {
     0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46,
@@ -38,78 +35,14 @@ static const int8_t sine[256] = {
     -49, -46, -43, -40, -37, -34, -31, -28, -25, -22, -19, -16, -12, -9, -6, -3,
 };
 
-// One seamless refracted wavefront field, sampled in surface coordinates.
-static const int8_t caustic[32][64] = {
-    {29, 23, 11, 2, -1, -2, -3, -4, -4, -4, -4, -2, 2, 25, 17, 0, -2, -2, -1, 2, 15, 29, 20, 7, 1, 0, -1, -1, -1, -1, 4, 26,
-     16, 8, 5, 2, 1, 0, -1, -1, -1, 0, 2, 7, 14, 22, 28, 20, 21, 23, 25, 27, 28, 29, 29, 29, 29, 29, 27, 26, 23, 20, 18, 17},
-    {12, 3, -1, -2, -3, -4, -5, -5, -5, -4, -4, -2, 5, 29, 8, -2, -3, -4, -3, -2, -1, 6, 22, 29, 22, 13, 8, 5, 4, 5, 27, 16,
-     0, -1, -2, -2, -3, -3, -3, -3, -3, -2, -2, -1, 1, 8, 29, 6, 4, 4, 5, 5, 6, 7, 8, 9, 10, 10, 10, 9, 8, 7, 6, 28},
-    {0, -2, -3, -4, -4, -4, -5, -5, -5, -5, -4, -2, 8, 28, 3, -2, -4, -5, -5, -4, -3, -2, 1, 11, 23, 29, 28, 24, 20, 28, 15, 0,
-     -2, -3, -3, -4, -4, -4, -4, -4, -4, -4, -3, -2, 0, 19, 20, 0, -1, -1, -2, -2, -2, -2, -1, -1, 0, 1, 1, 1, 1, 1, 19, 15},
-    {-2, -2, -3, -3, -4, -4, -5, -5, -5, -5, -3, -1, 13, 25, 1, -3, -4, -5, -5, -5, -4, -3, -2, 0, 4, 12, 20, 26, 29, 14, 0, -3,
-     -4, -4, -4, -5, -5, -5, -5, -5, -5, -4, -4, -2, 3, 28, 7, -2, -3, -3, -3, -4, -3, -3, -3, -2, -2, -2, -1, -1, -1, 7, 27, 1},
-    {-1, -2, -3, -3, -4, -4, -5, -5, -5, -4, -3, -1, 16, 23, 1, -3, -4, -5, -5, -5, -5, -4, -3, -2, -1, 1, 4, 10, 29, 6, -2, -4,
-     -4, -5, -5, -5, -5, -5, -5, -5, -4, -4, -2, -1, 11, 25, 0, -3, -4, -4, -4, -5, -4, -4, -4, -3, -3, -2, -2, -2, 0, 26, 8, -1},
-    {0, -1, -2, -2, -3, -3, -4, -4, -4, -4, -3, 0, 17, 25, 3, -2, -4, -4, -5, -5, -5, -4, -4, -3, -3, -2, 0, 15, 25, 2, -2, -4,
-     -5, -5, -5, -5, -5, -5, -5, -4, -4, -2, 0, 6, 22, 13, -1, -3, -4, -5, -5, -5, -5, -5, -4, -4, -3, -3, -3, -2, 9, 25, 2, 1},
-    {3, 1, 0, -1, -2, -2, -3, -3, -3, -3, -2, 0, 15, 28, 7, -1, -3, -4, -4, -4, -4, -4, -4, -4, -3, -3, 0, 20, 21, 0, -3, -4,
-     -5, -5, -5, -5, -5, -5, -4, -3, -2, 1, 13, 27, 27, 18, 0, -3, -4, -5, -5, -5, -5, -5, -4, -4, -3, -3, -2, 0, 23, 11, 6, 4},
-    {12, 10, 7, 5, 3, 2, 0, 0, -1, -1, -2, 0, 11, 29, 16, 1, -2, -2, -3, -3, -3, -3, -3, -2, -2, -2, 1, 23, 18, 0, -3, -4,
-     -5, -5, -5, -4, -4, -4, -3, -1, 5, 23, 28, 16, 12, 28, 5, -2, -4, -4, -4, -4, -4, -4, -3, -3, -2, -1, 0, 3, 29, 18, 16, 14},
-    {27, 26, 26, 26, 24, 22, 19, 15, 11, 7, 4, 2, 6, 24, 25, 9, 5, 2, 1, 0, 0, 0, 0, 1, 2, 4, 8, 24, 17, 0, -3, -4,
-     -4, -4, -4, -4, -3, -2, 1, 14, 29, 16, 4, 0, 1, 21, 19, 0, -2, -3, -3, -3, -3, -3, -2, -1, 0, 2, 5, 11, 28, 28, 27, 27},
-    {24, 22, 21, 19, 18, 19, 22, 26, 29, 28, 24, 18, 12, 18, 29, 29, 28, 26, 24, 21, 18, 18, 18, 20, 23, 26, 28, 29, 23, 3, -2, -3,
-     -4, -3, -3, -2, 0, 6, 24, 25, 6, -1, -2, -3, -2, 4, 29, 8, 1, 0, -1, -1, -1, 0, 1, 3, 6, 11, 18, 23, 26, 26, 26, 25},
-    {6, 4, 2, 1, 0, 0, 1, 2, 6, 13, 21, 28, 29, 27, 25, 13, 14, 15, 17, 19, 21, 22, 22, 22, 20, 17, 14, 11, 23, 23, 3, -2,
-     -3, -2, -1, 2, 13, 28, 19, 2, -2, -3, -4, -4, -3, -1, 10, 28, 25, 20, 15, 12, 12, 13, 15, 19, 23, 27, 29, 29, 15, 13, 11, 9},
-    {-1, -1, -2, -2, -3, -3, -3, -2, -2, -1, 2, 7, 16, 26, 18, 3, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 2, 23, 22, 3,
-     -1, 0, 5, 18, 29, 16, 1, -2, -3, -4, -5, -5, -4, -2, 10, 28, 15, 18, 22, 25, 27, 28, 28, 28, 26, 25, 22, 22, 21, 3, 1, 0},
-    {-2, -3, -3, -4, -4, -4, -4, -4, -4, -3, -2, -1, 1, 11, 29, 7, -1, -2, -2, -2, -3, -3, -3, -3, -3, -3, -3, -3, -2, 3, 23, 22,
-     3, 8, 21, 29, 17, 2, -2, -3, -4, -5, -5, -5, -4, -2, 10, 27, 3, -1, 0, 1, 2, 4, 6, 7, 8, 7, 7, 11, 28, 5, -1, -2},
-    {-3, -4, -4, -4, -5, -5, -5, -5, -5, -4, -4, -3, -2, 1, 22, 20, 1, -3, -3, -4, -4, -4, -4, -4, -4, -4, -4, -4, -3, -2, 3, 24,
-     21, 22, 29, 19, 5, -1, -3, -4, -4, -5, -5, -5, -4, -2, 8, 28, 3, -2, -3, -3, -3, -2, -2, -1, -1, -1, 0, 2, 24, 18, 0, -3},
-    {-3, -4, -4, -4, -4, -5, -5, -5, -5, -4, -4, -4, -3, -2, 6, 29, 7, -2, -4, -4, -5, -5, -5, -5, -5, -5, -5, -4, -4, -3, -2, 5,
-     26, 29, 22, 8, 1, -1, -2, -3, -4, -5, -5, -4, -4, -2, 5, 29, 4, -2, -4, -4, -4, -4, -4, -3, -3, -3, -2, -2, 7, 29, 8, -1},
-    {-2, -3, -3, -3, -4, -4, -4, -4, -4, -4, -4, -4, -3, -3, 0, 18, 22, 0, -3, -4, -5, -5, -5, -5, -5, -5, -5, -4, -4, -3, -2, -1,
-     7, 29, 28, 24, 18, 10, 3, -1, -2, -3, -4, -4, -3, -2, 3, 27, 10, -1, -3, -4, -5, -5, -5, -4, -4, -4, -4, -3, -1, 13, 27, 4},
-    {2, -1, -2, -2, -2, -2, -3, -3, -3, -3, -3, -3, -2, -2, -2, 5, 29, 6, -2, -4, -5, -5, -5, -5, -5, -5, -4, -4, -3, -2, -1, 1,
-     11, 26, 19, 22, 25, 29, 28, 19, 7, 0, -2, -3, -3, -2, 2, 22, 21, 1, -3, -4, -5, -5, -5, -5, -5, -5, -4, -4, -3, 0, 18, 24},
-    {19, 3, 2, 2, 2, 2, 1, 0, 0, -1, -1, -1, -1, -1, -1, 0, 21, 17, -1, -3, -5, -5, -5, -5, -5, -5, -4, -3, -2, -1, 1, 8,
-     18, 18, 3, 3, 4, 5, 9, 17, 27, 27, 13, 2, -1, -2, 1, 15, 28, 7, -1, -3, -4, -5, -5, -5, -5, -5, -5, -5, -4, -2, 1, 23},
-    {27, 16, 18, 19, 20, 21, 21, 21, 19, 17, 13, 10, 8, 6, 5, 4, 11, 26, 1, -3, -4, -4, -5, -5, -5, -4, -3, -2, -1, 2, 10, 21,
-     28, 13, -1, -2, -2, -2, -1, -1, 1, 7, 20, 29, 18, 4, 0, 9, 27, 19, 2, -2, -3, -4, -5, -5, -5, -5, -4, -4, -4, -4, -2, 4},
-    {10, 29, 29, 28, 27, 25, 23, 22, 21, 22, 25, 28, 29, 26, 23, 19, 15, 29, 5, -2, -3, -4, -4, -4, -4, -3, -2, -1, 4, 14, 26, 29,
-     24, 18, 0, -3, -3, -3, -3, -3, -3, -2, -1, 3, 16, 29, 21, 8, 21, 28, 11, 1, -2, -2, -3, -4, -4, -4, -4, -3, -3, -3, -2, -1},
-    {8, 29, 17, 13, 9, 6, 3, 2, 1, 1, 1, 4, 9, 17, 25, 29, 29, 29, 8, -2, -2, -3, -3, -3, -2, -2, 0, 7, 20, 29, 26, 17,
-     17, 23, 1, -3, -4, -4, -4, -4, -4, -4, -4, -3, -1, 3, 16, 29, 29, 26, 29, 26, 15, 6, 1, -1, -1, -2, -2, -2, -1, -1, 0, 2},
-    {22, 28, 4, 2, 0, -1, -1, -2, -2, -3, -3, -2, -1, 0, 5, 12, 20, 26, 13, 0, 0, -1, -1, -1, 1, 5, 15, 27, 27, 18, 9, 4,
-     11, 27, 3, -2, -4, -5, -5, -5, -5, -5, -5, -4, -4, -2, 0, 14, 29, 10, 6, 12, 21, 28, 28, 24, 17, 13, 11, 11, 12, 14, 16, 19},
-    {24, 29, 6, -1, -2, -2, -3, -3, -4, -4, -4, -4, -3, -2, -1, 1, 5, 11, 26, 8, 7, 7, 9, 12, 20, 28, 27, 17, 7, 2, 0, -1,
-     7, 29, 5, -2, -4, -5, -5, -5, -5, -5, -5, -5, -4, -3, -2, 4, 26, 18, 2, -1, 0, 2, 5, 9, 14, 19, 23, 25, 26, 26, 25, 25},
-    {4, 26, 13, -1, -3, -3, -4, -4, -4, -5, -5, -5, -4, -4, -3, -2, 0, 3, 29, 26, 26, 27, 29, 28, 23, 13, 5, 1, -1, -2, -2, -2,
-     4, 29, 7, -2, -4, -5, -5, -5, -5, -5, -5, -5, -5, -4, -3, 0, 17, 26, 4, -2, -3, -3, -2, -2, -2, -1, -1, 0, 1, 2, 3, 3},
-    {0, 20, 19, -1, -3, -4, -4, -4, -5, -5, -5, -5, -5, -4, -4, -3, -2, 3, 29, 24, 22, 18, 12, 6, 1, -1, -2, -2, -3, -3, -3, -2,
-     3, 28, 9, -2, -4, -5, -5, -5, -5, -5, -5, -5, -5, -4, -3, -1, 10, 29, 8, -1, -3, -4, -4, -4, -4, -4, -3, -3, -3, -2, -2, -2},
-    {-1, 18, 20, 0, -3, -4, -5, -5, -5, -5, -5, -5, -5, -4, -4, -3, -2, 12, 23, 6, 3, 1, -1, -2, -3, -3, -4, -4, -4, -4, -4, -2,
-     3, 28, 10, -1, -3, -4, -4, -5, -5, -5, -5, -5, -5, -4, -3, -2, 6, 29, 10, -1, -3, -4, -5, -5, -5, -5, -5, -4, -4, -4, -3, -3},
-    {0, 20, 17, -1, -3, -4, -5, -5, -5, -5, -5, -5, -4, -4, -4, -3, 1, 27, 8, -1, -2, -2, -3, -4, -4, -4, -4, -4, -4, -4, -4, -2,
-     3, 28, 11, -1, -3, -4, -4, -4, -4, -4, -5, -5, -5, -4, -3, -2, 6, 29, 10, -1, -3, -4, -5, -5, -5, -5, -5, -5, -5, -4, -4, -3},
-    {1, 26, 10, -2, -4, -4, -4, -4, -4, -4, -3, -3, -3, -3, -2, -1, 13, 24, 1, -2, -3, -4, -4, -4, -5, -5, -5, -5, -5, -5, -4, -2,
-     5, 29, 10, -1, -2, -3, -3, -3, -3, -3, -4, -4, -4, -4, -3, -1, 8, 29, 8, -1, -3, -4, -5, -5, -5, -5, -5, -4, -4, -4, -3, -2},
-    {7, 29, 4, -2, -2, -2, -2, -2, -1, -1, 0, 1, 2, 3, 4, 12, 29, 20, 6, 0, -2, -3, -4, -5, -5, -5, -5, -5, -5, -4, -3, -1,
-     8, 29, 8, 0, -1, -1, -1, -1, -2, -2, -2, -2, -3, -3, -2, 0, 14, 27, 4, -2, -3, -4, -4, -5, -5, -4, -4, -4, -3, -2, -2, 0},
-    {19, 20, 0, 0, 1, 3, 8, 13, 20, 25, 28, 29, 29, 29, 29, 21, 20, 29, 20, 5, -1, -3, -4, -4, -5, -5, -5, -5, -4, -4, -3, -1,
-     13, 28, 7, 7, 8, 8, 8, 7, 6, 4, 2, 1, 0, -1, -1, 3, 23, 21, 1, -2, -2, -3, -3, -4, -4, -3, -3, -2, -1, 0, 3, 7},
-    {29, 8, 7, 14, 23, 29, 27, 19, 11, 6, 3, 3, 3, 13, 29, 12, 4, 15, 28, 22, 5, -1, -3, -3, -4, -4, -4, -4, -4, -4, -2, 1,
-     19, 25, 24, 26, 27, 28, 29, 29, 28, 26, 23, 18, 13, 8, 4, 10, 29, 11, 6, 2, 0, -1, -2, -2, -2, -1, 0, 3, 7, 13, 19, 24},
-    {28, 22, 29, 26, 16, 5, 0, -1, -2, -3, -3, -2, 1, 19, 25, 4, -1, 1, 8, 24, 26, 9, 0, -2, -2, -3, -3, -3, -3, -3, -2, 4,
-     27, 27, 24, 21, 17, 14, 12, 12, 13, 17, 22, 27, 29, 27, 22, 22, 29, 27, 23, 18, 13, 9, 7, 7, 9, 12, 18, 23, 27, 29, 29, 28},
-};
-
 typedef struct {
     uint16_t *out;
     int stride, left, top, right, bottom;
 } WaterClip;
+
+typedef struct {
+    int a, b, c;
+} LightLevels;
 
 static int imin(int a, int b) { return a < b ? a : b; }
 static int imax(int a, int b) { return a > b ? a : b; }
@@ -119,117 +52,135 @@ static unsigned water_tick(const Shoal *s)
     return (unsigned)(uint64_t)(s->time * 60.0 + .5);
 }
 
-static unsigned patch_phase(unsigned tick, unsigned i)
+static unsigned phase(unsigned tick, unsigned i, unsigned scene)
 {
-    static const uint8_t offset[] = {0, 2, 1, 3, 0, 2};
-    return ((tick + offset[i]) >> 2) & 255;
+    static const uint8_t stagger[] = {0, 2, 1, 3, 0, 2};
+    return ((tick + stagger[i]) >> 2) + 31 * i + 19 * scene;
 }
 
-static int wave(unsigned phase)
+static int wave(unsigned t)
 {
-    return sine[phase & 255];
+    return sine[t & 255];
+}
+
+static int leaf_frame(unsigned p)
+{
+    // A slow current bends the midrib; the short harmonic perturbs the tip.
+    int bend = 5 * wave(3 * p) + wave(5 * p + 57);
+    return 6 + (bend + (bend < 0 ? -63 : 63)) / 127;
+}
+
+static LightLevels light_levels(unsigned p, unsigned scene, unsigned i)
+{
+    int strength = scene == 1 ? 16 : scene == 0 ? 12 : 10;
+    if (i == 5 && scene != 1) strength -= 2;
+    LightLevels l;
+    l.a = (3 * wave(2 * p + 17) + wave(3 * p + 81)) * strength / 508;
+    l.b = (3 * wave(2 * p - 61) + wave(3 * p + 31)) * strength / 508;
+    l.c = (3 * wave(2 * p - 124) + wave(3 * p - 35)) * strength / 508;
+    return l;
+}
+
+static uint32_t light_key(LightLevels l)
+{
+    return (unsigned)(l.a + 16) | ((unsigned)(l.b + 16) << 6) | ((unsigned)(l.c + 16) << 12);
 }
 
 void shoal_water_footprints(const Shoal *s, ShoalFootprint out[SHOAL_WATER_PATCHES])
 {
     unsigned tick = water_tick(s);
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
-        const WaterPatch *p = &water[s->scene][i];
-        out[i] = (ShoalFootprint){p->x, p->y, p->w, p->h, patch_phase(tick, i)};
-    }
-}
-
-// A contiguous run shares a source offset. Cropping never changes the source coordinates.
-static void sample_run(const WaterClip *c, const uint16_t *source, int y,
-                       int left, int right, int dx, int dy)
-{
-    left = imax(left, imax(c->left, -dx));
-    right = imin(right, imin(c->right, SHOAL_WIDTH - dx));
-    if (left >= right) return;
-    int sy = imax(0, imin(SHOAL_HEIGHT - 1, y + dy));
-    memcpy(c->out + (y - c->top) * c->stride + left - c->left,
-           source + sy * SHOAL_WIDTH + left + dx, (size_t)(right - left) * sizeof(uint16_t));
-}
-
-static void refract_row(const WaterClip *c, const uint16_t *src, int y, int cx, int half, int dx, int dy)
-{
-    int steps = imax(abs(dx), abs(dy));
-    if (!steps || half < 3) return;
-    // Feather displacement through concentric spans, leaving the boundary fixed.
-    int feather = imax(1, half * 3 / 4);
-    int outer = half - feather / (steps * 2);
-    for (int k = 1; k <= steps; ++k) {
-        int inner = k == steps ? 0 : half - feather * (2 * k + 1) / (2 * steps);
-        int sx = dx * k / steps, sy = dy * k / steps;
-        if (inner) {
-            sample_run(c, src, y, cx - outer, cx - inner, sx, sy);
-            sample_run(c, src, y, cx + inner, cx + outer, sx, sy);
+        unsigned p = phase(tick, i, (unsigned)s->scene);
+        if (i < 3) {
+            int frame = leaf_frame(p);
+            const LeafPose *leaf = &leaf_poses[s->scene][i][frame];
+            out[i] = (ShoalFootprint){leaf->x, leaf->y, leaf->w, leaf->h, (unsigned)frame};
         } else {
-            sample_run(c, src, y, cx - outer, cx + outer, sx, sy);
+            const LightMap *m = &material_lights[s->scene][i-3];
+            out[i] = (ShoalFootprint){m->x, m->y, m->w, m->h,
+                                      light_key(light_levels(p, (unsigned)s->scene, i))};
         }
-        outer = inner;
     }
 }
 
-static void sway(const WaterPatch *p, const WaterClip *clip, const uint16_t *src, unsigned phase)
+static bool intersects(const WaterClip *c, int x, int y, int w, int h)
 {
-    int top = imax(clip->top, p->y), end = imin(clip->bottom, p->y + p->h);
-    for (int y = top; y < end; ++y) {
-        int u = (y - p->y) * 256 / p->h;
-        int v = u - 128;
-        int half = (p->w * (16384 - v*v)) >> 15;
-        int cx = p->x + p->w / 2 - p->lean * v / 128;
-        half = imin(half, imin(cx - p->x, p->x + p->w - cx));
-        // Hanging roots are tethered at the top; leaves are tethered at the bed.
-        int free_length = p->strength < 0 ? u : 255 - u;
-        int drive = 3 * wave(3 * phase + u / 7) + wave(5 * phase + 107 - u / 5);
-        int dx = abs(p->strength) * free_length * drive / (255 * 4 * 127);
-        refract_row(clip, src, y, cx, half, dx, 0);
+    return w && h && x < c->right && x+w > c->left && y < c->bottom && y+h > c->top;
+}
+
+// Only the photographed blade and its swept silhouette have stored pixels.
+static void draw_leaf(const WaterClip *c, const LeafPose *pose)
+{
+    if (!intersects(c, pose->x, pose->y, pose->w, pose->h)) return;
+    const uint16_t *data = leaf_pixels + pose->offset;
+    while (*data != UINT16_MAX) {
+        unsigned row = *data++;
+        int y = pose->y + (int)(row >> 8);
+        if (y >= c->bottom) return;
+        for (unsigned i = 0; i < (row & 255); ++i) {
+            unsigned run = *data++;
+            int x = pose->x + (int)(run >> 8), n = (int)(run & 255);
+            int left = imax(x, c->left), right = imin(x+n, c->right);
+            if (y >= c->top && left < right) {
+                memcpy(c->out + (y-c->top)*c->stride + left-c->left,
+                       data + left-x, (size_t)(right-left) * sizeof(uint16_t));
+            }
+            data += n;
+        }
     }
 }
 
-static uint16_t illuminate(uint16_t p, int level, int scene)
+static uint16_t expose(uint16_t base, int gain)
 {
-    int r = p >> 11, g = (p >> 5) & 63, b = p & 31;
-    // Attenuate blue in tannin water; river rock receives cooler skylight.
-    int blue_pedestal = scene == 2 ? 0 : 4;
-    r = imin(31, imax(0, r + ((r + 5) * level >> 6)));
-    g = imin(63, imax(0, g + ((g + (scene == 2 ? 3 : 9)) * level >> 6)));
-    b = imin(31, imax(0, b + ((b + blue_pedestal) * level >> 6)));
+    // Preserve channel ratios and chromatic edges as the incident light changes.
+    int r = imin(31, ((base >> 11) * gain + 64) >> 7);
+    int g = imin(63, (((base >> 5) & 63) * gain + 64) >> 7);
+    int b = imin(31, ((base & 31) * gain + 64) >> 7);
     return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
-static void glints(const WaterPatch *p, const WaterClip *c, const uint16_t *src, int scene,
-                   bool surface, unsigned phase)
+static int light_gain(LightLevels l, int u, unsigned weight)
 {
-    int top = imax(c->top, p->y), end = imin(c->bottom, p->y + p->h);
-    for (int y = top; y < end; ++y) {
-        int u = (y - p->y) * 256 / p->h, v = u - 128;
-        int cx = p->x + p->w / 2 + p->lean * v / 128;
-        int half = (p->w * (16384 - v*v)) >> 15;
-        half = imin(half, imin(cx - p->x, p->x + p->w - cx));
-        if (half < 3) continue;
-        unsigned ry = (unsigned)(y - p->y);
-        if (surface) {
-            int dx = wave(7 * phase + ry * 4) * 4 / 127;
-            int dy = wave(4 * phase + ry * 6 + 53) * 2 / 127;
-            refract_row(c, src, y, cx, half, dx, dy);
-        }
-        int left = imax(cx - half, c->left), right = imin(cx + half, c->right);
-        if (left >= right) continue;
-        int gain = p->strength * imin(96, 128 - abs(v)) / 96;
-        // Advect the caustic crests along the rock face or the sand plane.
-        int drift = wave(phase * 3 + ry * 2) / 19 + wave(phase * 5 + ry) / 38;
-        int ty = (int)ry + (int)(phase / 2) + wave(phase * 4 + ry) / 42;
-        if (surface) ty += (int)ry * 2;
-        unsigned tu = (unsigned)((left - p->x) + drift + (int)phase);
-        const int8_t *field = caustic[(unsigned)ty & 31];
-        uint16_t *dst = c->out + (y - c->top) * c->stride + left - c->left;
-        for (int x = left; x < right; ++x, ++tu, ++dst) {
-            int edge = imin(16, (half - abs(x - cx) + 1) / 2);
-            int light = field[(tu >> 1) & 63];
-            int level = (light * gain * edge) / (32 * 16);
-            if (level) *dst = illuminate(*dst, level, scene);
+    u = imax(0, imin(511, u));
+    int a = u < 256 ? l.a : l.b, b = u < 256 ? l.b : l.c;
+    int delta = a*256 + (b-a)*(u & 255);
+    return 128 + (delta * (int)weight) / (256 * 15);
+}
+
+static void draw_light(const WaterClip *c, const uint16_t *src, const LightMap *m, LightLevels levels)
+{
+    if (!intersects(c, m->x, m->y, m->w, m->h)) return;
+    if (!(levels.a || levels.b || levels.c)) return;
+    int top = imax(m->y, c->top), bottom = imin(m->y+m->h, c->bottom);
+    int xstep = 131072 / m->w;
+    for (int y = top; y < bottom; ++y) {
+        int row = (y-m->y)/2;
+        int skew = wave((unsigned)row*3) / 8;
+        const uint8_t *map = m->map + m->rows[row];
+        const uint8_t *end = m->map + m->rows[row+1];
+        while (map < end) {
+            int x0 = m->x + (map[0] + map[1]*256)*2;
+            int samples = map[2];
+            map += 3;
+            int left = imax(c->left, x0), right = imin(c->right, x0 + samples*2);
+            if (left < right) {
+                int k = (left-x0)/2;
+                int u = (x0+2*k-m->x)*xstep;
+                while (left < right) {
+                    int stop = imin(right, x0+2*k+2);
+                    unsigned weight = (map[k/2] >> ((k & 1)*4)) & 15;
+                    int gain = light_gain(levels, (u >> 8) + skew, weight);
+                    if (gain != 128) {
+                        uint16_t *dst = c->out + (y-c->top)*c->stride + left-c->left;
+                        const uint16_t *base = src + y*SHOAL_WIDTH + left;
+                        for (int x = left; x < stop; ++x) *dst++ = expose(*base++, gain);
+                    }
+                    left = stop;
+                    ++k;
+                    u += 2*xstep;
+                }
+            }
+            map += (samples+1)/2;
         }
     }
 }
@@ -238,14 +189,15 @@ void shoal_water_draw(const Shoal *s, const ShoalBackdrop *bg, uint16_t *out,
                       int stride, int x, int y, int w, int h)
 {
     if (w <= 0 || h <= 0) return;
-    WaterClip clip = {out, stride, x, y, x + w, y + h};
+    WaterClip clip = {out, stride, x, y, x+w, y+h};
     unsigned tick = water_tick(s);
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
-        const WaterPatch *p = &water[s->scene][i];
-        if (p->x >= clip.right || p->x + p->w <= x || p->y >= clip.bottom || p->y + p->h <= y)
-            continue;
-        unsigned phase = patch_phase(tick, i) + 37 * i + 19 * (unsigned)s->scene;
-        if (i < 3) sway(p, &clip, bg->pixels, phase);
-        else glints(p, &clip, bg->pixels, s->scene, i == 5, phase);
+        unsigned p = phase(tick, i, (unsigned)s->scene);
+        if (i < 3) draw_leaf(&clip, &leaf_poses[s->scene][i][leaf_frame(p)]);
+        else {
+            const LightMap *m = &material_lights[s->scene][i-3];
+            if (intersects(&clip, m->x, m->y, m->w, m->h))
+                draw_light(&clip, bg->pixels, m, light_levels(p, (unsigned)s->scene, i));
+        }
     }
 }

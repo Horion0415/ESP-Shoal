@@ -82,8 +82,9 @@ static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets
     if (clip && (sx >= clip->r || sx + w <= clip->x || sy - abs(tilt) >= clip->b ||
                  sy + h + abs(tilt) <= clip->y))
         return (FishProjection){0};
-    float facing = cosf(f->heading);
-    float yaw = atan2f(sinf(f->heading), fabsf(facing));
+    // Heading is normalized to [-pi, pi]. Fold the rear half-turn into the baked views.
+    bool flipped = fabsf(f->heading) > PI_F * .5f;
+    float yaw = flipped ? copysignf(PI_F, f->heading) - f->heading : f->heading;
     float view = (yaw / PI_F + .5f) * (SHOAL_ANGLES - 1);
     int angle = (int)limit(floorf(view + .5f), 0, SHOAL_ANGLES - 1);
     int phase = (int)(f->phase * (SHOAL_PHASES / TAU_F)) % SHOAL_PHASES;
@@ -92,7 +93,7 @@ static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets
     int tile_x = sprite[0], tile_y = sprite[1], tile_w = sprite[2], tile_h = sprite[3];
     int32_t u_step = (SHOAL_ATLAS_W << 12) / w, v_step = (SHOAL_ATLAS_H << 12) / h;
     // Project only the baked crop; end-on poses occupy a small part of the atlas cell.
-    int u0 = facing < 0 ? SHOAL_ATLAS_W - tile_x - tile_w : tile_x;
+    int u0 = flipped ? SHOAL_ATLAS_W - tile_x - tile_w : tile_x;
     int left = sx + ((u0 << 12) + u_step - 1) / u_step;
     int right = sx + (((u0 + tile_w) << 12) + u_step - 1) / u_step;
     int start = sy + ((tile_y << 12) + v_step - 1) / v_step - abs(tilt);
@@ -101,7 +102,7 @@ static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets
         right = sx + w;
 
     return (FishProjection){.sprite = sprite, .sx = sx, .sy = sy, .tilt = tilt,
-                            .u_step = u_step, .v_step = v_step, .flipped = facing < 0,
+                            .u_step = u_step, .v_step = v_step, .flipped = flipped,
                             .index = index, .rect = {left, start, right - left, end - start}};
 }
 

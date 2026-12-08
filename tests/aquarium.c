@@ -42,8 +42,9 @@ static void check_water(const ShoalAssets *assets, uint16_t *frame, uint16_t *pr
             shoal_water_footprints(&world, patches);
             for (unsigned k = 0; i && k < SHOAL_WATER_PATCHES; ++k) {
                 ShoalFootprint p = patches[k];
-                CHECK(p.x >= 0 && p.y >= 0 && p.w > 0 && p.h > 0 &&
+                CHECK(p.x >= 0 && p.y >= 0 && p.w >= 0 && p.h >= 0 &&
                       p.x + p.w <= SHOAL_WIDTH && p.y + p.h <= SHOAL_HEIGHT);
+                CHECK((p.w == 0) == (p.h == 0));
                 for (int y = p.y; !moving[k] && y < p.y + p.h; ++y) {
                     size_t pos = (size_t)y * SHOAL_WIDTH + p.x;
                     moving[k] = memcmp(frame + pos, previous + pos, p.w * sizeof(*frame)) != 0;
@@ -54,6 +55,44 @@ static void check_water(const ShoalAssets *assets, uint16_t *frame, uint16_t *pr
         }
         for (unsigned k = 0; k < SHOAL_WATER_PATCHES; ++k)
             CHECK(moving[k]);
+    }
+}
+
+// Moving illumination may change brightness, but it must preserve the photographed geometry.
+static void check_lit_surfaces(uint16_t *pattern, uint16_t *out)
+{
+    const size_t pixels = SHOAL_WIDTH * SHOAL_HEIGHT;
+    for (size_t i = 0; i < pixels; ++i)
+        pattern[i] = ((i ^ (i / SHOAL_WIDTH)) & 1) ? 0xf800 : 0x001f;
+    Shoal world;
+    shoal_init(&world, 42, &shoal_default_config);
+    for (int scene = 0; scene < SHOAL_SCENES; ++scene) {
+        world.scene = scene;
+        for (int phase = 0; phase < 8; ++phase) {
+            world.time = phase * .37;
+            ShoalFootprint patches[SHOAL_WATER_PATCHES];
+            shoal_water_footprints(&world, patches);
+            memcpy(out, pattern, pixels * sizeof(*out));
+            ShoalBackdrop plate = {.pixels = pattern};
+            shoal_water_draw(&world, &plate, out, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+            for (unsigned k = 3; k < SHOAL_WATER_PATCHES; ++k) {
+                ShoalFootprint p = patches[k];
+                for (int y = p.y; y < p.y + p.h; ++y) {
+                    for (int x = p.x; x < p.x + p.w; ++x) {
+                        bool behind_leaf = false;
+                        for (unsigned j = 0; j < 3; ++j) {
+                            ShoalFootprint leaf = patches[j];
+                            behind_leaf |= x >= leaf.x && x < leaf.x + leaf.w &&
+                                           y >= leaf.y && y < leaf.y + leaf.h;
+                        }
+                        if (behind_leaf)
+                            continue;
+                        int n = y * SHOAL_WIDTH + x;
+                        CHECK(((out[n] >> 11) > (out[n] & 31)) == (pattern[n] == 0xf800));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -175,6 +214,7 @@ int main(int argc, char **argv)
         CHECK(out && fwrite(full, 1, frame_size, out) == frame_size);
         fclose(out);
     }
+    check_lit_surfaces(full, tiles);
     check_water(&assets, full, tiles);
     check_damage(&assets, full, tiles);
     memset((void *)assets.scenes[0].mask, 255, SHOAL_WIDTH * SHOAL_HEIGHT / 8);
