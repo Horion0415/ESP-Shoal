@@ -131,10 +131,16 @@
               <input id="day-slider" type="range" min="0" max="100" value="25" />
             </div>
             <div class="ctrl-card">
-              <label>生态与水流控制</label>
+              <label>3D 玻璃鱼缸视角与生态控制</label>
               <div class="toggle-row">
+                <button id="tog-parallax" class="tog">3D 自动环视: 关</button>
                 <button id="tog-diffuser" class="tog">气石气泡: 开</button>
                 <button id="tog-algae" class="tog">玻璃微藻闭环: 关</button>
+              </div>
+              <div class="slider-row">
+                <span>3D 视差角</span>
+                <input id="cam-slider" type="range" min="-100" max="100" value="0" />
+                <button id="cam-reset" class="mini">正视</button>
               </div>
               <div class="slider-row">
                 <span>水流强度</span>

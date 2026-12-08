@@ -58,6 +58,7 @@ int main(int argc, char **argv)
     shoal_set_scene(&world, 0);
     shoal_set_stock(&world, 1);
     CHECK(shoal_pack_select_scene(&pack, world.scene));
+    shoal_bind_assets(&world, &pack.assets);
     CHECK(shoal_pack_sync_species(&pack, &world));
 
     for (int i = 0; i < 150; ++i)
@@ -69,10 +70,11 @@ int main(int argc, char **argv)
     // Switch to CORAL REEF (scene 3) -> auto-selects marine REEF stock + Stingray visitor!
     shoal_set_scene(&world, 3);
     CHECK(shoal_pack_select_scene(&pack, world.scene));
+    shoal_bind_assets(&world, &pack.assets);
     CHECK(shoal_pack_sync_species(&pack, &world));
-    // Verify unused habitat was evicted in cache_all=false mode!
+    // Verify unused habitat was evicted in cache_all=false mode and soft depth + SHAN cinemagraph loaded!
     CHECK(pack.assets.scenes[0].pixels == NULL && pack.assets.scenes[3].pixels != NULL);
-    CHECK(pack.assets.scenes[3].depth_map != NULL);
+    CHECK(pack.assets.scenes[3].depth_map != NULL && pack.assets.scenes[3].anim.blob != NULL);
     // Summon the Blue-Spotted Ribbontail Stingray!
     CHECK(shoal_fauna_call(&world.fauna, 3));
     for (int i = 0; i < 240; ++i)
@@ -81,7 +83,7 @@ int main(int argc, char **argv)
     if (argc >= 3)
         save_raw(argv[2], full);
 
-    // Test circadian NIGHT lighting (luminous Moon Jellyfish + graded reef plate!)
+    // Verify circadian NIGHT lighting (luminous Moon Jellyfish + graded reef plate!)
     world.light_mode = SHOAL_LIGHT_NIGHT;
     CHECK(shoal_pack_update_lighting(&pack, &world, 0));
     CHECK(pack.assets.scenes[3].lit_pixels != NULL);

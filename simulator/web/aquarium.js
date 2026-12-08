@@ -64,8 +64,8 @@ const SPECIES_CN = {
 };
 
 const HABITAT_CN = {
-  wood: "沉木溪谷",
-  river: "河石浅滩",
+  wood: "沉木草缸",
+  river: "溪石浅滩",
   blackwater: "琥珀黑水",
   reef: "热带珊瑚礁",
 };
@@ -334,6 +334,18 @@ byId("cur-slider").oninput = (e) => {
   byId("cur-val").textContent = `${v.toFixed(1)}×`;
   sendCmd(`current ${v.toFixed(2)}`);
 };
+byId("tog-parallax").onclick = () => {
+  const on = !(latestState?.parallax_auto ?? false);
+  sendCmd(`parallax ${on ? 1 : 0}`);
+};
+byId("cam-slider").oninput = (e) => {
+  const v = Number(e.target.value) / 100;
+  sendCmd(`cam ${v.toFixed(3)} 0`);
+};
+byId("cam-reset").onclick = () => {
+  byId("cam-slider").value = "0";
+  sendCmd("cam 0 0");
+};
 byId("tog-diffuser").onclick = () => {
   const on = !(latestState?.diffuser_on ?? true);
   sendCmd(`diffuser ${on ? 1 : 0}`);
@@ -477,6 +489,11 @@ function syncUI(st) {
   byId("day-label").textContent = `${lightNames[st.light_mode] || "DAY"} · ${Math.round(st.day_phase * 24)}:00`;
   if (document.activeElement !== byId("day-slider")) {
     byId("day-slider").value = String(Math.round(st.day_phase * 100));
+  }
+  byId("tog-parallax").classList.toggle("active", Boolean(st.parallax_auto));
+  byId("tog-parallax").textContent = `3D 自动环视: ${st.parallax_auto ? "开" : "关"}`;
+  if (document.activeElement !== byId("cam-slider") && typeof st.cam_x === "number") {
+    byId("cam-slider").value = String(Math.round(st.cam_x * 100));
   }
   byId("tog-diffuser").classList.toggle("active", st.diffuser_on);
   byId("tog-diffuser").textContent = `气石气泡: ${st.diffuser_on ? "开" : "关"}`;

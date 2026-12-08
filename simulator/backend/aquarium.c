@@ -49,6 +49,7 @@ static double monotonic_ms(void)
 static void sync_pack_for_world(void)
 {
     shoal_pack_select_scene(&pack, world.scene);
+    shoal_bind_assets(&world, &pack.assets);
     shoal_pack_sync_species(&pack, &world);
     shoal_pack_update_lighting(&pack, &world, 0);
 }
@@ -160,6 +161,10 @@ static void apply_command(const char *line)
     } else if (!strcmp(cmd, "debug") && n >= 2) {
         world.debug_overlay = (uint8_t)((int)a & 0x0f);
         damage.initialized = false;
+    } else if (!strcmp(cmd, "cam") && n >= 2) {
+        shoal_set_camera(&world, (float)a, n >= 3 ? (float)b : 0.f);
+    } else if (!strcmp(cmd, "parallax") && n >= 2) {
+        shoal_set_parallax_auto(&world, a > 0.5);
     } else if (!strcmp(cmd, "pause") && n >= 2) {
         paused = a > 0.5;
     } else if (!strcmp(cmd, "speed") && n >= 2) {
@@ -235,6 +240,7 @@ static void write_state_snapshot(uint64_t now)
             "\"mode\":%d,\"food_kind\":%u,\"light_mode\":%d,\"day_phase\":%.4f,"
             "\"current_scale\":%.2f,\"diffuser_on\":%s,\"algae_enabled\":%s,"
             "\"hud_hidden\":%s,\"debug_overlay\":%u,\"paused\":%s,\"time_scale\":%.2f,"
+            "\"cam_x\":%.3f,\"parallax_auto\":%s,\"diorama_3d\":%s,"
             "\"meals\":%u,\"count\":%u,\"species_count\":%d,\"nest_stage\":%d,"
             "\"visitor_active\":%s,\"sifts\":%u,\"algae_cleaned\":%u,"
             "\"draw_ms\":%.2f,\"dirty_count\":%u,\"dirty_pct\":%.1f,\"v2_pack\":%s,\"fish\":[",
@@ -243,6 +249,8 @@ static void write_state_snapshot(uint64_t now)
             world.current_scale, world.diffuser_on ? "true" : "false",
             world.algae_enabled ? "true" : "false", world.hud_hidden ? "true" : "false",
             (unsigned)world.debug_overlay, paused ? "true" : "false", time_scale,
+            world.cam_x, world.parallax_auto ? "true" : "false",
+            world.diorama_3d ? "true" : "false",
             world.meals, world.count, world.species_count,
             (int)world.ecology.nurseries[world.scene].stage,
             world.fauna.shark_age >= 0 ? "true" : "false",
