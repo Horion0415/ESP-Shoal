@@ -77,6 +77,21 @@ esp_err_t shoal_sdcard_mount(void)
 #endif
 
     esp_err_t ret = esp_vfs_fat_sdmmc_mount(SHOAL_SD_MOUNT_POINT, &host, &slot, &mount_cfg, &s_card);
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (ret != ESP_OK && s_pwr_ctrl) {
+        // Warm reset mid-transfer can stall the card; release LDO4 for 300ms and retry at 20MHz!
+        ESP_LOGW(TAG, "SD mount attempt 1 failed (%s); full LDO4 reset + 20MHz retry...", esp_err_to_name(ret));
+        sd_pwr_ctrl_del_on_chip_ldo(s_pwr_ctrl);
+        s_pwr_ctrl = NULL;
+        vTaskDelay(pdMS_TO_TICKS(300));
+        if (sd_pwr_ctrl_new_on_chip_ldo(&ldo_cfg, &s_pwr_ctrl) == ESP_OK) {
+            host.pwr_ctrl_handle = s_pwr_ctrl;
+            host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+            vTaskDelay(pdMS_TO_TICKS(60));
+            ret = esp_vfs_fat_sdmmc_mount(SHOAL_SD_MOUNT_POINT, &host, &slot, &mount_cfg, &s_card);
+        }
+    }
+#endif
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "SD card mount failed (%s); continuing without SD", esp_err_to_name(ret));
 #if CONFIG_IDF_TARGET_ESP32P4

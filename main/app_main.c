@@ -210,6 +210,7 @@ static bool try_open_sd_pack(void)
             shoal_set_stock(&world, 1); // Start with EXOTIC Showcase on Wood!
         shoal_pack_load_state(&sd_pack, &world);
         shoal_pack_select_scene(&sd_pack, world.scene);
+        shoal_bind_assets(&world, &sd_pack.assets);
         shoal_pack_sync_species(&sd_pack, &world);
         shoal_pack_update_lighting(&sd_pack, &world, 0);
 #if !CONFIG_SHOAL_PRESENT_FULL
@@ -232,6 +233,7 @@ static void sync_sd_for_world(void)
         return;
     assets_suspended = true;
     shoal_pack_select_scene(&sd_pack, world.scene);
+    shoal_bind_assets(&world, &sd_pack.assets);
     shoal_pack_sync_species(&sd_pack, &world);
     shoal_pack_update_lighting(&sd_pack, &world, 0);
 #if !CONFIG_SHOAL_PRESENT_FULL
@@ -394,6 +396,8 @@ static void process_line(const char *line)
         return;
     }
     if (!strcmp(line, "sdreload")) {
+        if (!shoal_sdcard_mounted())
+            shoal_sdcard_mount();
         if (!try_open_sd_pack()) {
 #if !CONFIG_SHOAL_ASSETS_FLASH
             build_procedural_fallback();
@@ -478,6 +482,18 @@ static void process_line(const char *line)
 #if !CONFIG_SHOAL_PRESENT_FULL
         damage.initialized = false;
 #endif
+        return;
+    }
+    if (!strncmp(line, "cam ", 4)) {
+        float cx = 0.f, cy = 0.f;
+        sscanf(line + 4, "%f %f", &cx, &cy);
+        shoal_set_camera(&world, cx, cy);
+        ESP_LOGI(TAG, "cam target_x=%.2f target_y=%.2f", world.cam_target_x, world.cam_target_y);
+        return;
+    }
+    if (!strncmp(line, "parallax ", 9)) {
+        shoal_set_parallax_auto(&world, atoi(line + 9) != 0);
+        ESP_LOGI(TAG, "parallax_auto=%d", world.parallax_auto ? 1 : 0);
         return;
     }
     if (!strcmp(line, "visitor")) {
