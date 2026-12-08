@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_catalog.h"
+#include "shoal_ecology.h"
 #include <math.h>
 #include <string.h>
 
@@ -50,18 +51,27 @@ static int species_for(int stock, unsigned index, unsigned population)
     return index + 1 == population ? preset->bottom : preset->members[index % preset->member_count];
 }
 
-void shoal_cycle_scene(Shoal *s) { s->scene = (s->scene + 1) % SHOAL_SCENES; }
+void shoal_cycle_scene(Shoal *s)
+{
+    shoal_ecology_leave(s);
+    s->scene = (s->scene + 1) % SHOAL_SCENES;
+    shoal_ecology_enter(s);
+}
 
 void shoal_cycle_stock(Shoal *s)
 {
     s->stock = (s->stock + 1) % SHOAL_STOCKS;
-    for (unsigned i = 0; i < s->count; ++i) {
+    shoal_ecology_restock(s);
+    unsigned base_count = (unsigned)s->config.school_size + 1;
+    unsigned seen[SHOAL_SPECIES] = {0};
+    for (unsigned i = 0; i < base_count; ++i) {
         ShoalFish *f = &s->fish[i];
-        int species = species_for(s->stock, i, s->count);
+        int species = species_for(s->stock, i, base_count);
         if (shoal_species[species].bottom != shoal_species[f->species].bottom)
             f->y = shoal_species[species].bottom ? 475 + 23 * random_unit(s)
                                                  : 156 + 90 * random_unit(s);
         f->species = species;
+        f->female = (seen[species]++ % 2) == 0;
         f->size = shoal_species[species].bottom ? 1.10f
                   : species == HONEY            ? 1.14f
                                                 : .71f + .19f * f->temperament;
@@ -89,6 +99,7 @@ void shoal_startle(Shoal *s, int x, int y)
     s->scare_y = limit(y, 0, 599);
     s->scare_age = 0;
     shoal_life_startle(&s->life, x, y);
+    shoal_ecology_knock(s, x, y);
     s->ripple_x = s->scare_x;
     s->ripple_y = s->scare_y;
     s->ripple_age = 0;
@@ -119,6 +130,7 @@ void shoal_init(Shoal *s, uint32_t seed, const ShoalConfig *config)
     memset(s, 0, sizeof(*s));
     s->rng = seed ? seed : 1;
     shoal_life_init(&s->life, s->rng);
+    shoal_fauna_init(&s->fauna, s->rng);
     update_motes(s);
     s->config = config ? *config : shoal_default_config;
     s->config.school_size = (int)limit(s->config.school_size, 1, SHOAL_MAX_FISH - 1);
@@ -129,9 +141,11 @@ void shoal_init(Shoal *s, uint32_t seed, const ShoalConfig *config)
     s->school_z = 68;
     s->next_school_goal = 7;
     s->ripple_age = s->scare_age = 10;
+    unsigned seen[SHOAL_SPECIES] = {0};
     for (unsigned i = 0; i < s->count; ++i) {
         ShoalFish *f = &s->fish[i];
         f->species = species_for(0, i, s->count);
+        f->female = (seen[f->species]++ % 2) == 0;
         bool bottom = shoal_species[f->species].bottom;
         f->x = bottom ? 350 + 195 * random_unit(s) : 178 + random_unit(s) * 375;
         f->y = bottom ? 473 + 34 * random_unit(s) : 165 + random_unit(s) * 130;
@@ -175,6 +189,17 @@ static void eat(Shoal *world, ShoalFood *pellet)
         ++world->challenge_meals;
 }
 
+// Apparent length between the eleven baked yaw views follows the body ellipsoid.
+static float projected_width(float heading, float facing)
+{
+    static const float widths[] = {1.f, .9546f, .8225f, .6229f, .3926f, .2550f};
+    float side = fabsf(heading);
+    if (side > PI_F*.5f)
+        side = PI_F - side;
+    int angle = (int)(side*(10/PI_F) + .5f);
+    return sqrtf(.065f + .935f*facing*facing) / widths[angle];
+}
+
 static void move_fish(Shoal *s, unsigned i, float dt)
 {
     ShoalFish *f = &s->fish[i];
@@ -184,7 +209,7 @@ static void move_fish(Shoal *s, unsigned i, float dt)
         f->next_goal = t + 1.8f + 4 * random_unit(s);
         if (bottom) {
             f->goal_x = limit(f->x + (random_unit(s) - .5f) * 385, 235, 802);
-            f->goal_y = 482 + random_unit(s) * 26;
+            f->goal_y = shoal_substrate_height(s->scene, f->goal_x, f->z) - 9 - random_unit(s)*7;
             f->goal_z = 50 + random_unit(s) * 65;
         } else {
             f->goal_x = (random_unit(s) - .5f) * 134;
@@ -195,6 +220,7 @@ static void move_fish(Shoal *s, unsigned i, float dt)
     float dx = (bottom ? f->goal_x : s->school_x + f->goal_x) - f->x;
     float dy = (bottom ? f->goal_y : s->school_y + f->goal_y) - f->y;
     float dz = (bottom ? f->goal_z : s->school_z + f->goal_z) - f->z;
+    shoal_ecology_target(s, i, &dx, &dy, &dz);
     float distance = sqrtf(dx * dx + dy * dy + dz * dz);
     float speed = s->config.cruise_speed * (.79f + .31f * f->temperament);
     if (bottom)
@@ -227,13 +253,17 @@ static void move_fish(Shoal *s, unsigned i, float dt)
         float mx = dx - mouth * cosf(f->heading), mz = dz - mouth * sinf(f->heading);
         if (mx * mx + mz * mz + dy * dy < 24 * 24 || best < 13 * 13) {
             eat(s, p);
+            shoal_ecology_feed(s, i);
         }
     }
     float inv = 1 / fmaxf(1, sqrtf(dx * dx + dy * dy + dz * dz));
     dx *= inv;
     dy *= inv;
     dz *= inv;
-    if (shoal_species[f->species].schooling) {
+    const ShoalNursery *nursery = &s->ecology.nurseries[s->scene];
+    bool courting = nursery->stage == SHOAL_NEST_COURT &&
+                    (nursery->parent[0] == i || nursery->parent[1] == i);
+    if (shoal_species[f->species].schooling && !courting) {
         for (unsigned j = 0; j < s->count; ++j) {
             if (j == i || shoal_species[s->fish[j].species].bottom)
                 continue;
@@ -258,10 +288,16 @@ static void move_fish(Shoal *s, unsigned i, float dt)
         dz += (f->z >= 0 ? 1 : -1) * .9f;
         dy -= .38f;
     }
-    if (s->scene == 1 && f->x < 615 && f->y > 143 && fabsf(f->z) < 46)
+    if (!courting && s->scene == 1 && f->x < 615 && f->y > 143 && fabsf(f->z) < 46)
         dz += f->z < 0 ? -.95f : .95f;
-    if (s->scene == 2 && f->x > 125 && f->x < 505 && f->y > 252 && fabsf(f->z) < 35)
+    if (!courting && s->scene == 2 && f->x > 125 && f->x < 505 && f->y > 252 && fabsf(f->z) < 35)
         dz += .8f;
+    if (bottom && s->ecology.sifts && s->ecology.sand_fish == i &&
+        s->ecology.sand_age < .8f && food_index < 0) {
+        float dip = sinf(s->ecology.sand_age * (PI_F / .8f));
+        dy += .65f * dip;
+        speed *= 1.f - .65f * dip;
+    }
     if (s->scare_age < 1.7f) {
         float ax = f->x - s->scare_x, ay = f->y - s->scare_y;
         float dist = sqrtf(ax * ax + ay * ay);
@@ -274,8 +310,10 @@ static void move_fish(Shoal *s, unsigned i, float dt)
     dx += limit((80 - f->x) / 48, 0, 2) - limit((f->x - 945) / 48, 0, 2);
     dz += limit((-100 - f->z) / 32, 0, 2) - limit((f->z - 100) / 32, 0, 2);
     float turn = angle_error(atan2f(dz, dx), f->heading);
-    float turn_limit = (bottom ? 1.0f : 1.9f) * dt;
-    f->heading += limit(turn, -turn_limit, turn_limit);
+    float yaw_speed = bottom ? 1.1f : (s->scare_age < 1.2f ? 3.f : 2.f);
+    float target_yaw = limit(turn * 3.f, -yaw_speed, yaw_speed);
+    f->turn_rate += (target_yaw - f->turn_rate) * fminf(1, 6.f * dt);
+    f->heading += f->turn_rate * dt;
     if (f->heading > PI_F)
         f->heading -= TAU_F;
     if (f->heading < -PI_F)
@@ -284,9 +322,17 @@ static void move_fish(Shoal *s, unsigned i, float dt)
     speed *= 1 - .28f * fminf(1, fabsf(turn));
     f->speed += (speed - f->speed) * fminf(1, dt * 1.45f);
     f->phase = fmodf(f->phase + dt * (2.5f + f->speed * .17f), TAU_F);
-    f->x = limit(f->x + cosf(f->heading) * f->speed * dt, 42, 982);
-    f->y = limit(f->y + f->lift * f->speed * dt, 38, 518);
+    float facing = cosf(f->heading);
+    f->view_width = projected_width(f->heading, facing);
+    float vx = facing * f->speed;
+    f->x = limit(f->x + vx * dt, 42, 982);
+    f->y = limit(f->y + f->lift * f->speed * dt, 38,
+                 shoal_substrate_height(s->scene, f->x, f->z) - f->size*8);
     f->z = limit(f->z + sinf(f->heading) * f->speed * dt, -152, 152);
+    float screen_y = f->y + .12f*f->z;
+    shoal_life_brush(&s->life, f->x, screen_y, f->z, vx, dt);
+    if (bottom)
+        shoal_ecology_sift(s, f, f->x + 29*f->size*facing, screen_y);
 }
 
 void shoal_step(Shoal *s, float dt)
@@ -295,6 +341,8 @@ void shoal_step(Shoal *s, float dt)
         return;
     s->time += dt;
     update_motes(s);
+    shoal_fauna_step(&s->fauna, dt, s->scene);
+    shoal_ecology_step(s, dt);
     s->scare_age = fminf(10, s->scare_age + dt);
     if (s->mode == 2 && s->challenge_meals < 8)
         s->challenge_left = fmaxf(0, s->challenge_left - dt);
@@ -312,7 +360,7 @@ void shoal_step(Shoal *s, float dt)
             continue;
         p->age += dt;
         p->x += dt * (2.4f * sinf(p->age * 1.3f + j) + .8f);
-        p->y = fminf(518, p->y + dt * (10.f + j % 4));
+        p->y = fminf(shoal_substrate_height(s->scene, p->x, p->z), p->y + dt * (10.f + j % 4));
         if (p->age > 40)
             p->active = 0;
         else if (shoal_life_graze(&s->life, (int)p->x, (int)(p->y + .12f * p->z)))

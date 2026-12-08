@@ -35,8 +35,9 @@ static ShoalAssets assets;
 static bool console;
 static portMUX_TYPE stats_lock = portMUX_INITIALIZER_UNLOCKED;
 typedef struct {
-    unsigned meals;
+    unsigned meals, fish, sifts;
     int scene, stock, mode;
+    ShoalNestStage nest;
 } SceneStats;
 static SceneStats published;
 static uint32_t draw_us, tick_us, draw_calls, drawn_pixels;
@@ -196,11 +197,11 @@ static void measure_present(esp_gsp_handle_t ui, int64_t now, unsigned advanced,
     qsort(intervals, count, sizeof(*intervals), compare_u32);
     unsigned rank95 = (count * 95 + 99) / 100;
     double p95 = count ? intervals[rank95 - 1] / 1000.0 : 0;
-    ESP_LOGI(TAG, "stats frames=%u fps=%.2f p95_ms=%.2f meals=%u heap=%u psram=%u scene=%d stock=%d mode=%d p95_samples=%u",
+    ESP_LOGI(TAG, "stats frames=%u fps=%.2f p95_ms=%.2f meals=%u heap=%u psram=%u scene=%d stock=%d mode=%d p95_samples=%u fish=%u nest=%d sifts=%u",
              frames, frames * 1000000.0 / elapsed, p95,
              state.meals, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-             state.scene, state.stock, state.mode, count);
+             state.scene, state.stock, state.mode, count, state.fish, (int)state.nest, state.sifts);
     static uint64_t previous_busy, previous_raster, previous_submit;
     static uint32_t previous_draw, previous_tick, previous_calls, previous_pixels;
     uint64_t busy, raster, submit;
@@ -246,6 +247,8 @@ static int64_t last_step;
 static void tick(esp_gsp_handle_t ui, void *ctx)
 {
     static int64_t fraction;
+    static ShoalNestStage previous_nest[SHOAL_SCENES];
+    static bool shark_visible;
     int old_rate = target_fps;
     int64_t start = esp_timer_get_time();
     if (console) {
@@ -264,10 +267,23 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         animation_timer = esp_gsp_timer_create(ui, 1000 / target_fps, tick, NULL);
         ESP_ERROR_CHECK(animation_timer ? ESP_OK : ESP_ERR_NO_MEM);
     }
+    ShoalNestStage nest = world.ecology.nurseries[world.scene].stage;
+    if (previous_nest[world.scene] != nest) {
+        ESP_LOGI(TAG, "nursery scene=%d stage=%d fish=%u meals=%u", world.scene, (int)nest, world.count, world.meals);
+        previous_nest[world.scene] = nest;
+    }
+    bool shark = world.fauna.shark_age >= 0;
+    if (shark != shark_visible) {
+        ESP_LOGI(TAG, "shark scene=%d active=%d", world.scene, shark);
+        shark_visible = shark;
+    }
     uint32_t duration = (uint32_t)(esp_timer_get_time() - start);
     portENTER_CRITICAL(&stats_lock);
     tick_us += duration;
-    published = (SceneStats){world.meals, world.scene, world.stock, world.mode};
+    published = (SceneStats){
+        .meals = world.meals, .fish = world.count, .sifts = world.ecology.sifts,
+        .scene = world.scene, .stock = world.stock, .mode = world.mode, .nest = nest
+    };
     portEXIT_CRITICAL(&stats_lock);
 #if CONFIG_SHOAL_PRESENT_FULL
     ESP_ERROR_CHECK(esp_gsp_canvas_invalidate(ui, GSP_AQUARIUM_BIND_HABITAT));

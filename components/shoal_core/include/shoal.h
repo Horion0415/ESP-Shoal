@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "shoal_life.h"
+#include "shoal_fauna.h"
 
 enum {
     SHOAL_WIDTH = 1024,
@@ -26,6 +27,8 @@ typedef struct {
 extern const ShoalConfig shoal_default_config;
 typedef struct {
     float x, y, z, heading, lift, speed, phase, size, temperament;
+    float turn_rate, view_width;
+    bool female;
     double next_goal;
     float goal_x, goal_y, goal_z;
     int species;
@@ -34,8 +37,26 @@ typedef struct {
     float x, y, z, age;
     int active;
 } ShoalFood;
+enum { SHOAL_RECRUITS = 4, SHOAL_FRY_COUNT = 2, SHOAL_ECO_OBJECTS = 3 };
+typedef enum {
+    SHOAL_NEST_IDLE, SHOAL_NEST_COURT, SHOAL_NEST_EGGS, SHOAL_NEST_LARVAE, SHOAL_NEST_FRY
+} ShoalNestStage;
+typedef struct {
+    ShoalFish residents[SHOAL_RECRUITS];
+    ShoalNestStage stage;
+    float age, together, cooldown;
+    unsigned fed, parent[2], brood_size, resident_count;
+} ShoalNursery;
+typedef struct {
+    ShoalNursery nurseries[SHOAL_SCENES];
+    float sand_age, sand_rest, sand_x, sand_y;
+    double last_knock;
+    unsigned sifts, sand_fish, knocks;
+} ShoalEcology;
 typedef struct {
     ShoalConfig config;
+    ShoalEcology ecology;
+    ShoalFauna fauna;
     ShoalLife life;
     ShoalFish fish[SHOAL_MAX_FISH];
     ShoalFood food[SHOAL_MAX_FOOD];

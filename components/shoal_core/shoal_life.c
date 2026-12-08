@@ -125,6 +125,8 @@ void shoal_life_step(ShoalLife *life, float dt, int scene, float food_x, float f
 {
     if (!(dt > 0)) return;
     life->scene = habitat(scene);
+    for (int i = 0; i < 3; ++i)
+        life->brush[i] *= 1.f - 2.5f * dt;
     life->time = fmodf(life->time + dt, 120.0f);
     for (int i = 0; i < SHOAL_SHRIMP; ++i)
         advance_shrimp(life, i, dt, food_x, food_y, food_active);
@@ -132,6 +134,24 @@ void shoal_life_step(ShoalLife *life, float dt, int scene, float food_x, float f
         ShoalSnail *a = &life->snail[i];
         a->distance = fmodf(a->distance + dt*(.038f+i*.011f), 6);
         a->phase = fmodf(a->phase + dt*(1.35f+i*.43f), 4);
+    }
+}
+
+void shoal_life_root(int scene, unsigned clump, int *x, int *y)
+{
+    Point root = grass_roots[habitat(scene)][clump % 3];
+    *x = root.x;
+    *y = root.y;
+}
+
+void shoal_life_brush(ShoalLife *life, float x, float y, float depth, float vx, float dt)
+{
+    for (int i = 0; i < 3; ++i) {
+        Point p = grass_roots[life->scene][i];
+        float dx = fabsf(x - p.x);
+        if (dx < 35 && y > p.y - 73 && y < p.y &&
+            fabsf(depth - (i == 2 ? 85.f : -22.f)) < 42)
+            life->brush[i] = clampf(life->brush[i] + vx * dt * (1.f - dx / 35.f), -10, 10);
     }
 }
 
@@ -237,11 +257,11 @@ static bool grass_pose(const ShoalLife *life, int scene, int i, const LifeClip *
     const Point p = grass_roots[scene][i];
     const LifeSprite *s = i == 2 ? grass_0 : grass_1;
     if (clip && (p.y <= clip->top || p.y - s->h >= clip->bottom ||
-                 p.x + s->w / 2 + 16 <= clip->left || p.x - s->w / 2 - 16 >= clip->right)) {
+                 p.x + s->w / 2 + 26 <= clip->left || p.x - s->w / 2 - 26 >= clip->right)) {
         return false;
     }
     float phase = life->time * (i == 2 ? 1.1f : .83f) + i * 2.2f;
-    int bend = (int)((i == 2 ? 12 : 7) * sinf(phase) + 3 * sinf(1.7f * phase));
+    int bend = (int)((i == 2 ? 12 : 7) * sinf(phase) + 3 * sinf(1.7f * phase) + life->brush[i]);
     // A one-unit bend truncates to zero on every row.
     *pose = (LifePose){.sprite = s, .palette = grass_palettes[scene],
                        .left = p.x - s->w / 2, .top = p.y - s->h,
@@ -308,8 +328,8 @@ static ShoalFootprint footprint(const LifePose *p, unsigned scene)
     }
     // Pack the raster inputs. Subpixel movement does not invalidate a stationary pose.
     uint32_t key = (unsigned)p->frame | ((unsigned)(p->facing < 0) << 3) |
-                   ((unsigned)(p->bend + 16) << 4) | ((unsigned)(p->slope + 256) << 9) |
-                   (shadow_offset << 18) | (scene << 26);
+                   ((unsigned)(p->bend + 32) << 4) | ((unsigned)(p->slope + 256) << 10) |
+                   (shadow_offset << 20) | (scene << 26);
     return (ShoalFootprint){(int16_t)left, (int16_t)top, (int16_t)(right - left),
                             (int16_t)(bottom - top), key};
 }
@@ -324,17 +344,25 @@ void shoal_life_footprints(const ShoalLife *life, int scene, ShoalFootprint out[
     }
 }
 
-void shoal_life_draw(const ShoalLife *life, int scene, uint16_t *pixels,
-                     int stride, int x, int y, int w, int h)
+void shoal_life_draw_layer(const ShoalLife *life, int scene, uint16_t *pixels,
+                           int stride, int x, int y, int w, int h, bool front)
 {
     if (w <= 0 || h <= 0 || y + h < 180) return;
     scene = habitat(scene);
     LifeClip clip = {pixels, stride, x, y, x + w, y + h};
-    for (int i = 0; i < SHOAL_LIFE_OBJECTS; ++i) {
+    for (int i = front ? SHOAL_LIFE_OBJECTS - 1 : 0; i < SHOAL_LIFE_OBJECTS - !front; ++i) {
         LifePose p;
         if (!life_pose(life, scene, i, &clip, &p)) continue;
         if (p.shadow_radius)
             contact_shadow(&clip, p.left + p.sprite->w / 2, p.shadow_y, p.shadow_radius);
         sprite(&clip, p.sprite, p.palette, p.left, p.top, p.facing, p.bend, p.slope);
     }
+}
+
+
+void shoal_life_draw(const ShoalLife *life, int scene, uint16_t *pixels,
+                     int stride, int x, int y, int w, int h)
+{
+    shoal_life_draw_layer(life, scene, pixels, stride, x, y, w, h, false);
+    shoal_life_draw_layer(life, scene, pixels, stride, x, y, w, h, true);
 }

@@ -26,12 +26,16 @@ typedef struct {
     ShoalShrimp shrimp[SHOAL_SHRIMP];
     ShoalSnail snail[SHOAL_SNAILS];
     uint32_t rng;
-    float time;
+    float time, brush[3];
     int scene;
 } ShoalLife;
 
 void shoal_life_init(ShoalLife *life, uint32_t seed);
 void shoal_life_step(ShoalLife *life, float dt, int scene, float food_x, float food_y, bool food_active);
+void shoal_life_root(int scene, unsigned clump, int *x, int *y);
+void shoal_life_brush(ShoalLife *life, float x, float y, float depth, float vx, float dt);
+void shoal_life_draw_layer(const ShoalLife *life, int scene, uint16_t *pixels,
+                           int stride, int x, int y, int w, int h, bool front);
 void shoal_life_startle(ShoalLife *life, int x, int y);
 bool shoal_life_graze(ShoalLife *life, int food_x, int food_y);
 // Stable painter order. Each rectangle includes bent leaves, tilt and contact shadow.

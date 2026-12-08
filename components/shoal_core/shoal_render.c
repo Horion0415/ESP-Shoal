@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_catalog.h"
 #include "shoal_footprints.h"
+#include "shoal_ecology.h"
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -76,7 +77,8 @@ typedef struct {
 static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets, const Clip *clip)
 {
     float scale = f->size * (1.f + f->z * .0015f);
-    int w = (int)(SHOAL_ATLAS_W * scale), h = (int)(SHOAL_ATLAS_H * scale);
+    int w = (int)(SHOAL_ATLAS_W * scale * (f->view_width > 0 ? f->view_width : 1));
+    int h = (int)(SHOAL_ATLAS_H * scale);
     int sx = (int)f->x - w / 2, sy = (int)(f->y + f->z * .12f) - h / 2;
     int tilt = (int)(f->lift * 12);
     if (clip && (sx >= clip->r || sx + w <= clip->x || sy - abs(tilt) >= clip->b ||
@@ -213,6 +215,9 @@ static void controls(const Shoal *s, Clip *c)
     badge(c, 12, 94, scenes[s->scene], 0xe752);
     badge(c, 112, 93, shoal_stocks[s->stock].name, 0xe752);
     badge(c, 211, 97, modes[s->mode], 0xf653);
+    ShoalNestStage stage = s->ecology.nurseries[s->scene].stage;
+    if (stage != SHOAL_NEST_IDLE)
+        badge(c, 418, 98, shoal_ecology_label(stage), 0xdeec);
     if (s->mode == 2) {
         char score[] = "0/8 00S";
         int seconds = (int)ceilf(s->challenge_left);
@@ -245,6 +250,7 @@ void shoal_render_overlays(const Shoal *s, const ShoalAssets *a, uint16_t *out, 
     Clip c = {out, stride, x, y, x + w, y + h};
     const ShoalBackdrop *backdrop = &a->scenes[s->scene];
     shoal_water_draw(s, backdrop, out, stride, x, y, w, h);
+    shoal_fauna_draw(&s->fauna, s->scene, backdrop->mask, out, stride, x,y,w,h,true);
     // Pinpricks of suspended matter drift at different depths and speeds.
     for (int i = 0; i < SHOAL_MOTES; ++i) {
         ShoalFootprint mote = mote_position(s, i);
@@ -263,8 +269,29 @@ void shoal_render_overlays(const Shoal *s, const ShoalAssets *a, uint16_t *out, 
         }
         order[j] = i;
     }
-    for (unsigned i = 0; i < s->count; ++i)
-        draw_fish(&s->fish[order[i]], a, &c, s->scene);
+    unsigned i = 0;
+    while (i < s->count && s->fish[order[i]].z < -22)
+        draw_fish(&s->fish[order[i++]], a, &c, s->scene);
+    shoal_life_draw_layer(&s->life, s->scene, out, stride, x,y,w,h,false);
+    shoal_ecology_draw(s, out, stride, x,y,w,h);
+    if (s->ecology.nurseries[s->scene].stage == SHOAL_NEST_FRY) {
+        ShoalFootprint nursery[SHOAL_ECO_OBJECTS] = {0};
+        shoal_ecology_footprints(s, nursery);
+        ShoalFootprint r = nursery[0];
+        if (c.x < r.x+r.w && c.r > r.x && c.y < r.y+r.h && c.b > r.y) {
+            for (unsigned k = 0; k < s->ecology.nurseries[s->scene].brood_size; ++k) {
+                ShoalFish young;
+                shoal_ecology_fry(s, k, &young);
+                draw_fish(&young, a, &c, s->scene);
+            }
+        }
+    }
+    while (i < s->count && s->fish[order[i]].z < 85)
+        draw_fish(&s->fish[order[i++]], a, &c, s->scene);
+    shoal_fauna_draw(&s->fauna, s->scene, backdrop->mask, out, stride, x,y,w,h,false);
+    shoal_life_draw_layer(&s->life, s->scene, out, stride, x,y,w,h,true);
+    while (i < s->count)
+        draw_fish(&s->fish[order[i++]], a, &c, s->scene);
     for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
         const ShoalFood *p = &s->food[j];
         if (!p->active)
@@ -285,7 +312,6 @@ void shoal_render_overlays(const Shoal *s, const ShoalAssets *a, uint16_t *out, 
                 (int)(s->ripple_y + .38f * radius * sinf(theta)), 0xc6d1, alpha);
         }
     }
-    shoal_life_draw(&s->life, s->scene, out, stride, x, y, w, h);
     controls(s, &c);
 }
 
@@ -314,6 +340,8 @@ void shoal_frame_footprints(const Shoal *s, const ShoalAssets *a, ShoalFootprint
         // Fish are redrawn each simulation step to preserve those intersections.
         out[i] = (ShoalFootprint){p.rect.x, p.rect.y, p.rect.w, p.rect.h, (unsigned)(2 * p.index + p.flipped)};
     }
+    shoal_fauna_footprints(&s->fauna, s->scene, out + SHOAL_FAUNA_SLOT);
+    shoal_ecology_footprints(s, out + SHOAL_ECO_SLOT);
     out += SHOAL_MAX_FISH;
     for (unsigned i = 0; i < SHOAL_MAX_FOOD; ++i) {
         const ShoalFood *f = &s->food[i];
