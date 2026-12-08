@@ -125,10 +125,10 @@ static void assign_fish_home(Shoal *s, ShoalFish *f, unsigned idx)
 {
     const ShoalSpecies *sp = shoal_species_info(f->species);
     if (sp->flags & SHOAL_SP_ANEMONE_HOST) {
-        // Clownfish host directly inside the left & right Rose Bubble-Tip Sea Anemones on coral rock!
-        f->home_x = (idx & 1) ? 742.f : 272.f;
+        // Each resident patrols an exposed face of its host.
+        f->home_x = ((idx & 1) ? 742.f : 272.f) + (int)(idx % 3) * 16.f - 16.f;
         f->home_y = (idx & 1) ? 416.f : 430.f;
-        f->home_z = (idx & 1) ? 28.f : -18.f;
+        f->home_z = (idx & 1) ? 86.f : 78.f;
     } else if (sp->flags & SHOAL_SP_CENTERPIECE) {
         f->home_x = 240.f + random_unit(s) * 540.f;
         f->home_y = preferred_y_for_species(s, f->species);
@@ -138,6 +138,14 @@ static void assign_fish_home(Shoal *s, ShoalFish *f, unsigned idx)
         f->home_y = f->y;
         f->home_z = f->z;
     }
+}
+
+static float patrol_x(const ShoalFish *f, float forward_x, float distance, float margin)
+{
+    float direction = forward_x < 0.f ? -1.f : 1.f;
+    if (f->x < margin) direction = 1.f;
+    else if (f->x > SHOAL_WIDTH - margin) direction = -1.f;
+    return limit(f->x + direction * distance, margin - 85.f, SHOAL_WIDTH - margin + 85.f);
 }
 
 static float fish_default_size(const ShoalFish *f, int species)
@@ -231,6 +239,7 @@ void shoal_set_stock(Shoal *s, int stock)
         f->female = (seen[species]++ % 2) == 0;
         f->size = fish_default_size(f, species);
         f->next_goal = 0;
+        f->holding = false;
         f->state = SHOAL_FISH_CRUISE;
         assign_fish_home(s, f, i);
     }
@@ -558,7 +567,7 @@ void shoal_feed(Shoal *s, int x, int y)
     shoal_feed_kind(s, x, y, SHOAL_FOOD_PELLET);
 }
 
-static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
+static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
 {
     ShoalFish *f = &s->fish[i];
     double t = s->time;
@@ -569,15 +578,19 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     bool anemone_host = (sp->flags & SHOAL_SP_ANEMONE_HOST) != 0;
     bool centerpiece = (sp->flags & SHOAL_SP_CENTERPIECE) != 0;
 
+    if (f->state == SHOAL_FISH_LURE)
+        f->state = f->resume_state;
+    float forward_x = cosf(f->heading), forward_z = sinf(f->heading);
+
     // Occasional natural surface air-gulp for Corydoras, Betta, and Gourami
     if (surface_breather && s->scare_age > 4.f) {
         f->breath_timer -= dt;
         if (f->breath_timer <= 0.f) {
             if (f->state != SHOAL_FISH_BREATHE) {
                 f->state = SHOAL_FISH_BREATHE;
-                f->goal_x = limit(f->x + (random_unit(s) - 0.5f) * 140.f, 120.f, 900.f);
+                f->goal_x = limit(f->x + forward_x * 95.f, 100.f, 924.f);
                 f->goal_y = s->diorama_3d ? 54.f : 42.f;
-                f->goal_z = 12.f + random_unit(s) * 45.f;
+                f->goal_z = limit(f->z + forward_z * 42.f, -95.f, 95.f);
             }
             if (f->y <= (s->diorama_3d ? 66.f : 56.f)) {
                 // Gulp surface air and release bubbles; Betta & Gourami blow a cozy bubble-nest cluster!
@@ -596,7 +609,10 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
 
     if (f->state != SHOAL_FISH_BREATHE && t >= f->next_goal) {
         f->next_goal = t + (centerpiece ? 3.2f : 1.8f) + 4.2f * random_unit(s);
-        if (glass_grazer && s->algae_enabled) {
+        bool finished_grazing = f->state == SHOAL_FISH_GRAZE;
+        f->state = SHOAL_FISH_CRUISE;
+        f->graze_timer = 0.f;
+        if (!finished_grazing && glass_grazer && s->algae_enabled) {
             // Seek the thickest algae spot to graze clean!
             int best = -1;
             uint8_t best_d = 18;
@@ -617,23 +633,25 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
         }
         if (f->state != SHOAL_FISH_GRAZE) {
             if (bottom) {
-                f->goal_x = limit(f->x + (random_unit(s) - .5f) * 385.f, 195.f, 830.f);
+                f->goal_x = patrol_x(f, forward_x, 65.f + random_unit(s) * 135.f, 235.f);
+                f->next_goal += 2.5;
                 f->goal_z = 35.f + random_unit(s) * 80.f;
                 f->goal_y = shoal_substrate_height(s->scene, f->goal_x, f->goal_z) - 9.f - random_unit(s) * 7.f;
             } else if (anemone_host) {
                 // Clownfish alternate between playfully patrolling and nestling deep inside their Sea Anemone!
                 bool nestle = (s->scene == 3) && (random_unit(s) < 0.46f);
                 if (nestle) {
-                    f->goal_x = ((i & 1) ? 742.f : 272.f) + (random_unit(s) - .5f) * 26.f;
-                    f->goal_y = ((i & 1) ? 416.f : 430.f) + (random_unit(s) - .5f) * 20.f;
-                    f->goal_z = 26.f + (random_unit(s) - .5f) * 22.f;
+                    f->goal_x = f->home_x + (random_unit(s) - .5f) * 26.f;
+                    f->goal_y = f->home_y + (random_unit(s) - .5f) * 20.f;
+                    f->goal_z = f->home_z + (random_unit(s) - .5f) * 16.f;
                 } else {
-                    f->goal_x = f->home_x + (random_unit(s) - .5f) * 165.f;
+                    float lagoon = f->home_x < SHOAL_WIDTH * .5f ? 1.f : -1.f;
+                    f->goal_x = f->home_x + lagoon * (85.f + random_unit(s) * 105.f);
                     f->goal_y = f->home_y + (random_unit(s) - .5f) * 110.f;
-                    f->goal_z = f->home_z + (random_unit(s) - .5f) * 85.f;
+                    f->goal_z = f->home_z + (random_unit(s) - .5f) * 34.f;
                 }
                 f->state = SHOAL_FISH_HOST;
-            } else if (s->v2_optics && s->scene_count > SHOAL_SCENES &&
+            } else if (!finished_grazing && s->v2_optics && s->scene_count > SHOAL_SCENES &&
                        (glass_grazer || centerpiece || f->species == BLUE_TANG ||
                         f->species == YELLOW_TANG || f->species == MOORISH_IDOL) &&
                        random_unit(s) < 0.34f) {
@@ -652,7 +670,8 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                 int lm = (int)(random_unit(s) * 4.f) & 3;
                 f->goal_x = (float)landmarks[sc][lm][0] + (random_unit(s) - 0.5f) * 32.f;
                 f->goal_y = (float)landmarks[sc][lm][1] + (random_unit(s) - 0.5f) * 24.f;
-                f->goal_z = (float)landmarks[sc][lm][2] + (random_unit(s) - 0.5f) * 20.f;
+                // Approach the exposed face from the current side of the hardscape.
+                f->goal_z = copysignf(42.f + fabsf((float)landmarks[sc][lm][2]), f->z);
                 f->state = SHOAL_FISH_GRAZE;
             } else if (centerpiece && !sp->schooling) {
                 // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully with occasional hover-inspect pauses
@@ -662,7 +681,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                     f->goal_y = 305.f + (random_unit(s) - 0.5f) * 55.f;
                     f->goal_z = f->z < 0.f ? (48.f + random_unit(s) * 45.f) : (-68.f + random_unit(s) * 35.f);
                 } else {
-                    f->goal_x = 135.f + random_unit(s) * 750.f;
+                    f->goal_x = patrol_x(f, forward_x, 120.f + random_unit(s) * 245.f, 205.f);
                     f->goal_y = preferred_y_for_species(s, f->species);
                     f->goal_z = -75.f + random_unit(s) * 155.f;
                 }
@@ -682,6 +701,8 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
                 f->state = SHOAL_FISH_CRUISE;
             }
         }
+        if (f->state == SHOAL_FISH_GRAZE)
+            f->next_goal += 5.0;
     }
 
     float target_x, target_y, target_z;
@@ -707,6 +728,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     float dz = target_z - f->z;
 
     // Interactive glass finger lure: curious fish swim over to inspect the user's fingertip!
+    bool lured = false;
     if (s->lure_active && s->scare_age > 2.f && f->state != SHOAL_FISH_BREATHE) {
         float lx = s->lure_x - f->x, ly = s->lure_y - f->y;
         float ld = sqrtf(lx * lx + ly * ly);
@@ -714,15 +736,14 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
             dx = lx;
             dy = ly;
             dz = 95.f - f->z; // Approach the front glass!
-            f->state = SHOAL_FISH_LURE;
+            lured = true;
         }
-    } else if (f->state == SHOAL_FISH_LURE) {
-        f->state = SHOAL_FISH_CRUISE;
     }
 
     shoal_ecology_target(s, i, &dx, &dy, &dz);
     float distance = sqrtf(dx * dx + dy * dy + dz * dz);
     float speed = s->config.cruise_speed * (.79f + .31f * f->temperament);
+    float thrust = 1.f;
     if (f->state == SHOAL_FISH_BREATHE) {
         speed *= 1.95f;
     } else if (bottom) {
@@ -731,24 +752,35 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
         // Graceful hover-and-inspect cadence for Discus, Angelfish, Betta, Moorish Idol, Koi
         float hover = 0.5f + 0.5f * sinf(0.58f * (float)t + 5.f * f->temperament);
         speed *= distance < 36.f ? 0.24f : (0.55f + 0.62f * hover);
-    } else {
-        // Natural burst-and-coast tail-kick rhythm (eliminates robotic constant-velocity gliding!)
-        float kick = fmaxf(0.f, sinf(1.85f * (float)t + 6.3f * f->temperament + i * 1.1f));
-        speed *= 0.78f + 0.44f * (kick * kick * kick);
+    } else if (sp->schooling) {
+        // A powered bout accelerates the body; tail cadence relaxes during the coast.
+        float rhythm = (2.7f + 1.8f * f->temperament) * (float)t + i * 1.1f;
+        float kick = fmaxf(0.f, sinf(rhythm));
+        thrust = .42f + .85f * kick;
+        speed *= .76f + .68f * kick * kick;
     }
     speed *= sp->cruise_factor;
 
     // Subtle circadian rest slowdown at night (diurnal species rest calmer; bottom feeders stay active!)
     const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
-    ShoalLightingState light = shoal_optics_lighting(opt, s->light_mode, s->day_phase);
-    if (light.night_factor > 120 && !bottom)
+    if (night && !bottom)
         speed *= 0.68f;
 
     bool feeding = shoal_feeding_approach(s, i, dt, has_food, &dx, &dy, &dz, &speed);
+    // A target above or below the fish calls for lift, with little forward thrust.
+    float horizontal = sqrtf(dx * dx + dz * dz);
+    float arrival_radius = 26.f + f->speed * .55f;
+    float approach = limit((horizontal - 5.f) / arrival_radius, 0.f, 1.f);
+    bool can_hold = bottom || anemone_host || lured || f->state == SHOAL_FISH_GRAZE ||
+                    f->state == SHOAL_FISH_BREATHE;
+    f->holding = can_hold && !feeding && s->scare_age > 2.f &&
+                 horizontal < (f->holding ? 52.f : 24.f);
     float inv = 1.f / fmaxf(1.f, sqrtf(dx * dx + dy * dy + dz * dz));
     dx *= inv;
     dy *= inv;
     dz *= inv;
+    dx = dx * approach + forward_x * (1.f - approach);
+    dz = dz * approach + forward_z * (1.f - approach);
 
     const ShoalNursery *nursery = &s->ecology.nurseries[s->scene];
     bool courting = nursery->stage == SHOAL_NEST_COURT &&
@@ -764,6 +796,8 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
             float ax = f->x - n->x, ay = f->y - n->y, az = f->z - n->z;
             float d2 = ax * ax + ay * ay + az * az;
             float sep_r = same_species ? 72.f : 86.f;
+            if (d2 < 24.f * 24.f)
+                f->holding = false;
             if (d2 < sep_r * sep_r) {
                 float force = (1.f - d2 / (sep_r * sep_r)) / fmaxf(3.f, sqrtf(d2));
                 dx += 1.65f * ax * force;
@@ -813,18 +847,6 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
             if (f->x > 610.f && f->y > 145.f && fabsf(f->z) < 46.f)
                 dz += f->z < 0.f ? -0.90f : 0.90f;
         }
-        // Active hardscape biofilm pecking: when grazing fish reaches the driftwood/rock/coral, slow down, nibble & puff micro-bubble!
-        if (f->state == SHOAL_FISH_GRAZE && distance < 32.f && !feeding) {
-            speed *= 0.22f;
-            f->graze_timer += dt;
-            if (f->graze_timer > 0.65f) {
-                f->gape = 0.68f;
-                f->graze_timer = 0.f;
-                if (random_unit(s) < 0.45f) {
-                    shoal_emit_bubble(s, f->x + cosf(f->heading) * 14.f, f->y - 2.f, f->z, 1.3f, 1);
-                }
-            }
-        }
     } else {
         float root_y = 277.f + (f->x - 575.f) * .34f;
         if (s->scene == 0 && f->x > 420 && f->x < 870 && fabsf(f->y - root_y) < 48 &&
@@ -844,17 +866,18 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
         }
     }
 
-    // Active hardscape biofilm pecking on driftwood/boulders/leaves/corals: slow to hover, nibble & puff micro-bubble!
-    if (s->v2_optics && s->scene_count > SHOAL_SCENES && f->state == SHOAL_FISH_GRAZE && distance < 34.f && !feeding) {
-        speed *= 0.24f;
+    if (f->state == SHOAL_FISH_GRAZE && distance < 34.f && !feeding && !lured) {
+        speed *= .3f;
+        float previous = f->graze_timer;
         f->graze_timer += dt;
-        if (f->graze_timer > 0.65f) {
-            f->gape = 0.68f;
-            f->graze_timer = 0.f;
-            if (random_unit(s) < 0.45f) {
-                shoal_emit_bubble(s, f->x + cosf(f->heading) * 14.f, f->y - 2.f, f->z, 1.3f, 1);
-            }
+        if ((previous < .45f && f->graze_timer >= .45f) ||
+            (previous < 1.15f && f->graze_timer >= 1.15f)) {
+            f->gape = .68f;
+            if (random_unit(s) < .45f)
+                shoal_emit_bubble(s, f->x + forward_x * 14.f, f->y - 2.f, f->z, 1.3f, 1);
         }
+        if (f->graze_timer >= 1.45f)
+            f->next_goal = t;
     }
 
     if (bottom && s->ecology.sifts && s->ecology.sand_fish == i &&
@@ -873,6 +896,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
             float ex = f->x - px, ey = f->y - py;
             float dist = sqrtf(ex * ex + ey * ey);
             if (dist < 220.f) {
+                f->holding = false;
                 float evade = 1.f - dist / 220.f;
                 dx += (ex / fmaxf(12.f, dist)) * evade * 2.2f;
                 dy += (ey / fmaxf(12.f, dist)) * evade * 1.6f;
@@ -897,7 +921,9 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     dx += limit((wall_l - f->x) / 48, 0, 2) - limit((f->x - wall_r) / 48, 0, 2);
     dz += limit((-100 - f->z) / 32, 0, 2) - limit((f->z - 100) / 32, 0, 2);
 
-    float turn = angle_error(atan2f(dz, dx), f->heading);
+    float turn = 0.f;
+    if (!f->holding && dx * dx + dz * dz > .025f)
+        turn = angle_error(atan2f(dz, dx), f->heading);
     float yaw_speed = bottom ? 1.15f : (s->scare_age < 1.2f ? 3.2f : (centerpiece ? 1.55f : 2.1f));
     float target_yaw = limit(turn * 3.f, -yaw_speed, yaw_speed);
     f->turn_rate += (target_yaw - f->turn_rate) * fminf(1.f, 6.f * dt);
@@ -916,6 +942,11 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     float target_pitch = limit(f->lift * 0.52f, -0.45f, 0.45f);
     f->pitch += (target_pitch - f->pitch) * fminf(1.f, dt * 4.0f);
 
+    float vertical_pace = speed;
+    if (f->holding)
+        speed = 0.f;
+    else if (!feeding && s->scare_age > 1.7f && s->fauna.shark_age < 0.f)
+        speed *= .08f + .92f * approach;
     float prev_speed = f->speed;
     speed *= 1.f - .28f * fminf(1.f, fabsf(turn));
     f->speed += (speed - f->speed) * fminf(1.f, dt * 1.65f);
@@ -925,7 +956,8 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     float target_effort = limit(0.35f + f->speed * 0.015f + accel * 0.012f + fabsf(f->turn_rate) * 0.25f, 0.25f, 2.0f);
     f->effort += (target_effort - f->effort) * fminf(1.f, dt * 4.5f);
 
-    f->phase = fmodf(f->phase + dt * (2.2f + f->speed * .16f + f->effort * 1.1f), TAU_F);
+    if (feeding || s->scare_age < 1.2f) thrust = 1.f;
+    f->phase = fmodf(f->phase + dt * thrust * (2.2f + f->speed * .16f + f->effort * 1.1f), TAU_F);
     float facing = cosf(f->heading);
     float vx = facing * f->speed;
 
@@ -935,10 +967,14 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
     float max_x = s->diorama_3d ? 956.f : 982.f;
     float min_y = s->diorama_3d ? 54.f : 38.f;
     f->x = limit(f->x + (vx + cur_push) * dt, min_x, max_x);
-    f->y = limit(f->y + f->lift * f->speed * dt, min_y,
+    f->y = limit(f->y + f->lift * vertical_pace * dt, min_y,
                  shoal_substrate_height(s->scene, f->x, f->z) - f->size * 8);
     f->z = limit(f->z + sinf(f->heading) * f->speed * dt, -152, 152);
 
+    if (lured && !feeding) {
+        f->resume_state = f->state;
+        f->state = SHOAL_FISH_LURE;
+    }
     float screen_y = f->y + .12f * f->z;
     shoal_life_brush(&s->life, f->x, screen_y, f->z, vx, dt);
     if (bottom)
@@ -1008,6 +1044,8 @@ void shoal_step(Shoal *s, float dt)
         }
     }
     bool has_food = shoal_feeding_step(s, dt);
+    ShoalLightingState light = shoal_optics_lighting(shoal_optics_preset(s->scene),
+                                                  s->light_mode, s->day_phase);
     for (unsigned i = 0; i < s->count; ++i)
-        move_fish(s, i, dt, has_food);
+        move_fish(s, i, dt, has_food, light.night_factor > 120);
 }

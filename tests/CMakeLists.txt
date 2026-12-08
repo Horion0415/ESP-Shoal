@@ -17,6 +17,10 @@ target_link_libraries(v2_pack_test PRIVATE shoal_core)
 add_test(NAME v2_pack COMMAND v2_pack_test)
 set_tests_properties(v2_pack PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+add_executable(swimming_test swimming.c)
+target_link_libraries(swimming_test PRIVATE shoal_core)
+add_test(NAME swimming COMMAND swimming_test)
+
 add_executable(water_current_test water_current.c)
 target_link_libraries(water_current_test PRIVATE shoal_core)
 add_test(NAME water_current COMMAND water_current_test)

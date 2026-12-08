@@ -79,8 +79,8 @@ typedef struct {
     float bend, pitch, effort; // Continuous spine curvature (-1..1), pitch, swim thrust.
     float breath_timer, graze_timer;
     float home_x, home_y, home_z;
-    bool female, albino;
-    uint8_t state;
+    bool female, albino, holding;
+    uint8_t state, resume_state;
     double next_goal;
     float goal_x, goal_y, goal_z;
     int species;
