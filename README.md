@@ -12,7 +12,9 @@ The boards and Studio run the same fixed-step C simulation and RGB565 renderer. 
 - **4 Living Habitats**: Planted Driftwood (`WOOD`), White-Sand Riverbank (`RIVER`), Tannin Blackwater (`AMBER`), and **Tropical Coral Reef (`REEF`)**.
 - **18 High-Detail Fish Species** (6 classic + 12 3D-normal-lit showcase/marine): Red Turquoise Discus, Altum Angelfish, Halfmoon Betta, Electric Blue Ram, Kohaku Koi, Golden Bristlenose Pleco, Ocellaris Clownfish, Moorish Idol, Mandarin Dragonet, Regal Blue Tang, Hawaiian Yellow Tang, Lyretail Anthias, Neon Tetra, Cherry Barb, Harlequin Rasbora, Honey Gourami, Bronze Cory (with albino morph), and Panda Cory.
 - **Rich Ecosystem Wildlife**: Common Musk Turtle, Red-Claw Freshwater Stream Crab, Cherry Shrimp, Bamboo Filter Shrimp, Horned Nerite & Malaysian Trumpet Snails, Bull Shark (river estuary visitor), plus Reef-native **Green Sea Turtle**, **Rose Bubble-Tip Sea Anemones** (Clownfish nestling hosts), pulsing bioluminescent **Moon Jellyfish**, and gliding **Blue-Spotted Ribbontail Stingray** (reef visitor).
-- **Rich Interactions & Living Water**: Live liquid surface wave meniscus, volumetric God-Ray sunbeam lighting on swimming fish, burst-and-coast swimming cadence, Betta/Gourami surface bubble nesting, Clownfish anemone nestling, predator bait-ball evasion, reef cleaner station, 4 food types (`PELLET`, `FLAKE`, `WAFER`, `LIVE` brine shrimp), **press-and-drag glass lure**, circadian lighting (`AUTO / DAWN / DAY / DUSK / NIGHT`), air-stone bubbles, glass micro-algae grazing, custom composition (up to 24 fish), and SD-card persistence.
+- **Swimming.** Schooling fish alternate tail beats and coasting. Bottom dwellers search along the substrate, grazers pause to peck and move on, and clownfish make short excursions from their host. [Watch the angelfish comparison](docs/swimming.mp4).
+- **Interaction.** Offer pellets, flakes, wafers or live food. Press and drag to lure fish to the front glass. In `KNOCK` mode, tap near a freshwater plant to bend its leaves. The current carries particles, fish, food and bubbles as the pump changes speed.
+- **Tank controls.** Set the light cycle, diffuser and algae, compose a stock of up to 24 fish, and save it to microSD.
 
 ## Run ESP-Shoal Studio (Desktop Simulator)
 
@@ -53,7 +55,7 @@ idf.py --preview build flash
 
 ### Optional embedded artwork
 
-On a 16 MB board, the Flash profile embeds the three legacy freshwater habitats and six fish species in a 9 MiB factory partition. It can display those assets without a card. Build the profile in a separate directory. Installing it requires the matching partition table. The tested P4 and S31 images leave about 884 and 869 KiB free in this slot, respectively.
+On a 16 MB board, the Flash profile embeds the three legacy freshwater habitats and six fish species in a 9 MiB factory partition. It can display those assets without a card. Build the profile in a separate directory. Installing it requires the matching partition table. The P4 and S31 Flash-profile builds at `5ce4530` left about 884 and 869 KiB free in this slot, respectively.
 
 ```sh
 # ESP32-P4
@@ -79,14 +81,14 @@ Serial commands include `scene [n]`, `stock [n]`, `mode`, `food 0..3`, `light 0.
 
 ### Measured frame rates
 
-Both boards ran the stock 1024 × 600 SD pack with a 60 FPS target. The first two columns use the same eight-fish MIXED stock, daylight and a centered camera. Each cell covers one complete 10-second window after the scene transition.
+Both boards ran the stock 1024 × 600 SD pack with a 60 FPS target. The first two columns use the same eight-fish MIXED stock, daylight and a centered camera. Each cell covers one complete 10-second window after the scene transition on firmware `d9fc44d`. The night run also includes a feeding command.
 
 | Board | Driftwood, MIXED | Reef, MIXED | Reef at night, marine stock, moving camera and visitor |
 | --- | ---: | ---: | ---: |
-| ESP32-P4 | 34.62 FPS | 32.99 FPS | 19.14 FPS |
-| ESP32-S31 | 34.27 FPS | 27.49 FPS | 16.79 FPS |
+| ESP32-P4 | 36.86 FPS | 28.36 FPS | 18.33 FPS |
+| ESP32-S31 | 32.67 FPS | 25.18 FPS | 16.66 FPS |
 
-FPS counts completed GSP frames. The S31 panel measured 42.13–42.27 Hz at VSYNC with a 36 MHz pixel clock, 128-byte DMA bursts, bounce buffers disabled and PSRAM XIP enabled. Optical FPS was not measured.
+FPS counts completed GSP frames. The S31 panel measured about 42.2 Hz at VSYNC with a 36 MHz pixel clock, 128-byte DMA bursts, bounce buffers disabled and PSRAM XIP enabled. Optical FPS was not measured.
 
 ## Make It Yours (DIY)
 
