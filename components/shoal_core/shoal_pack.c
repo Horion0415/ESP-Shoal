@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_pack.h"
 #include "shoal_catalog.h"
+#include "shoal_feeding.h"
 
+#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,9 +39,13 @@ static void *read_file_alloc(const char *path, size_t expected_size, size_t max_
                              ShoalAllocFn alloc_fn, ShoalFreeFn free_fn, bool prefer_psram,
                              size_t *out_size)
 {
+    // For optional inputs distinguish absence (0), unreadable/invalid (SIZE_MAX), and success.
+    if (out_size) *out_size = SIZE_MAX;
     FILE *f = fopen(path, "rb");
-    if (!f)
+    if (!f) {
+        if (out_size && errno == ENOENT) *out_size = 0;
         return NULL;
+    }
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
         return NULL;
@@ -109,6 +116,8 @@ bool shoal_pack_parse_shl5(const uint8_t *blob, size_t size, ShoalSpeciesAsset *
     if (le32(dir + 4 * frames) != size)
         return false;
 
+    for (int k=0; k<SHOAL_ANGLES-3; ++k)
+        if (blob[52+2*k] >= tw || blob[53+2*k] >= th) return false;
     if (out) {
         memset(out, 0, sizeof(*out));
         out->blob = blob;
@@ -156,51 +165,36 @@ bool shoal_pack_parse_shly(const uint8_t *blob, size_t size, ShoalLayer *out)
         return false;
     size_t table_off = 16u;
     size_t stream_off = table_off + (size_t)(h + 1) * 4u;
-    if (size != stream_off + (size_t)data_bytes)
+    if (size < stream_off || size - stream_off != data_bytes)
         return false;
     const uint8_t *tbl = blob + table_off;
     if (le32(tbl) != 0 || le32(tbl + (size_t)h * 4u) != data_bytes)
         return false;
+    ShoalLayer layer = {.blob = blob, .blob_size = size, .row_offsets = tbl,
+                        .stream = blob + stream_off, .width = w, .height = h, .z_plane = z_plane};
+    int columns = (w + 63) / 64;
     for (int y = 0; y < h; ++y) {
-        uint32_t o0 = le32(tbl + (size_t)y * 4u);
-        uint32_t o1 = le32(tbl + (size_t)(y + 1) * 4u);
-        if (o0 > o1 || o1 > data_bytes)
+        size_t cursor = le32(tbl + (size_t)y*4), end = le32(tbl + (size_t)(y+1)*4);
+        if (cursor > end || end > data_bytes)
             return false;
-    }
-    if (out) {
-        out->blob = blob;
-        out->blob_size = size;
-        out->row_offsets = (const uint32_t *)(blob + table_off);
-        out->stream = blob + stream_off;
-        out->width = w;
-        out->height = h;
-        out->z_plane = z_plane;
-        memset(out->tile_mask, 0, sizeof(out->tile_mask));
-        // Build 18x10 coarse 64x60 tile occupancy bitmask (24 bytes in SRAM -> 3ns empty-clip skip!)
-        for (int y = 0; y < h; ++y) {
-            uint32_t o0 = out->row_offsets[y], o1 = out->row_offsets[y + 1];
-            if (o0 == o1) continue;
-            int ty = y / 60;
-            const uint8_t *p = out->stream + o0;
-            const uint8_t *end = out->stream + o1;
-            while (p + 4 <= end) {
-                int sx0 = (int)le16(p);
-                uint16_t tag = le16(p + 2);
-                p += 4;
-                int cnt = (int)(tag & 0x3FFFu);
-                bool opaque = (tag & 0x8000u) != 0;
-                p += (size_t)cnt * 2u + (opaque ? 0u : (size_t)((cnt + 1) >> 1));
-                int tx0 = sx0 >> 6;
-                int tx1 = (sx0 + cnt - 1) >> 6;
-                if (tx0 < 0) tx0 = 0;
-                if (tx1 > 17) tx1 = 17;
-                for (int tx = tx0; tx <= tx1; ++tx) {
-                    int bit = ty * 18 + tx;
-                    out->tile_mask[bit >> 3] |= (uint8_t)(1u << (bit & 7));
-                }
+        int previous_right = 0;
+        while (cursor < end) {
+            if (end - cursor < 4) return false;
+            const uint8_t *span = layer.stream + cursor;
+            int x = le16(span), tag = le16(span+2), count = tag & 0x3fff;
+            if (!count || (tag & 0x4000) || x < previous_right || x+count > w)
+                return false;
+            size_t length = 4u + (size_t)count*2u + ((tag & 0x8000) ? 0u : (size_t)(count+1)/2u);
+            if (length > end-cursor) return false;
+            previous_right = x + count;
+            for (int tx=x/64; tx<=(previous_right-1)/64; ++tx) {
+                int bit=(y/60)*columns+tx;
+                layer.tile_mask[bit>>3] |= (uint8_t)(1u<<(bit&7));
             }
+            cursor += length;
         }
     }
+    if (out) *out = layer;
     return true;
 }
 
@@ -235,12 +229,13 @@ bool shoal_pack_parse_shan(const uint8_t *blob, size_t size, ShoalAnim *out)
             fcnt < 2 || fcnt > 64)
             return false;
         size_t px_bytes = (size_t)fcnt * (size_t)w * (size_t)h;
-        if (pal_off < tbl_end || pal_off + 512u > size || data_off < tbl_end || data_off + px_bytes > size)
+        if (pal_off < tbl_end || pal_off > size || size - pal_off < 512u ||
+            data_off < tbl_end || data_off > size || size - data_off < px_bytes)
             return false;
         tmp.patches[i] = (ShoalAnimPatch){
             .x = x, .y = y, .w = w, .h = h,
             .frame_count = fcnt, .flags = flags,
-            .palette = (const uint16_t *)(blob + pal_off),
+            .palette = blob + pal_off,
             .frames = blob + data_off,
         };
     }
@@ -330,6 +325,8 @@ static void free_scene_buffers(ShoalPack *pack, int scene)
         pack->free_fn((void *)b->anim.blob);
         memset(&b->anim, 0, sizeof(b->anim));
     }
+    b->spec = NULL;
+    b->occ_tiles = NULL;
     b->plate_w = 0;
     b->lit_pixels = NULL;
 }
@@ -339,8 +336,13 @@ static void free_species_buffer(ShoalPack *pack, int idx)
     if (idx < 0 || idx >= SHOAL_MAX_SPECIES)
         return;
     if (pack->assets.species[idx].blob) {
-        pack->free_fn((void *)pack->assets.species[idx].blob);
-        memset(&pack->assets.species[idx], 0, sizeof(pack->assets.species[idx]));
+        ShoalSpeciesAsset *sp=&pack->assets.species[idx];
+        pack->free_fn((void *)sp->blob);
+        sp->loaded=false;
+        sp->blob=NULL;
+        sp->palette=NULL;
+        sp->offsets=NULL;
+        sp->blob_size=0;
     }
 }
 
@@ -351,12 +353,12 @@ static void build_occ_tiles(const uint8_t *depth_map, uint8_t tiles[160])
         return;
     for (int ty = 0; ty < 10; ++ty) {
         int y0 = ty * 60, y1 = y0 + 60;
-        for (int y = y0; y < y1; y += 2) {
+        for (int y = y0; y < y1; ++y) {
             const uint8_t *row = depth_map + y * SHOAL_WIDTH;
             for (int tx = 0; tx < 16; ++tx) {
                 uint8_t mx = tiles[ty * 16 + tx];
                 const uint8_t *p = row + tx * 64;
-                for (int x = 0; x < 64; x += 2) {
+                for (int x = 0; x < 64; ++x) {
                     uint8_t v = p[x];
                     if (v & 15u) {
                         uint8_t lay = v >> 4;
@@ -387,10 +389,11 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
     size_t cfg_sz = 0;
     uint8_t *cfg_buf = read_file_alloc(path, 0, 4096, pack->alloc_fn, pack->free_fn, false, &cfg_sz);
     if (cfg_buf) {
-        if (shoal_pack_parse_habitat(cfg_buf, cfg_sz, &pack->habitat_specs[scene]))
-            b->spec = &pack->habitat_specs[scene];
+        bool valid = shoal_pack_parse_habitat(cfg_buf, cfg_sz, &pack->habitat_specs[scene]);
         pack->free_fn(cfg_buf);
-    }
+        if (!valid) return false;
+        b->spec = &pack->habitat_specs[scene];
+    } else if (cfg_sz) return false;
 
     snprintf(path, sizeof(path), "%s/%s/plate.rgb565", pack->root_dir, pack->habitats[scene].dir);
     size_t plate_sz = 0;
@@ -408,23 +411,29 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
         size_t mid_sz = 0;
         uint8_t *mid_buf = read_file_alloc(path, 0, 2 * 1024 * 1024, pack->alloc_fn, pack->free_fn, true, &mid_sz);
         if (mid_buf) {
-            if (!shoal_pack_parse_shly(mid_buf, mid_sz, &b->mid_layer))
+            if (!shoal_pack_parse_shly(mid_buf, mid_sz, &b->mid_layer)) {
                 pack->free_fn(mid_buf);
-        }
+                goto invalid_scene;
+            }
+        } else if (mid_sz) goto invalid_scene;
 
         snprintf(path, sizeof(path), "%s/%s/fore.lay", pack->root_dir, pack->habitats[scene].dir);
         size_t fore_sz = 0;
         uint8_t *fore_buf = read_file_alloc(path, 0, 2 * 1024 * 1024, pack->alloc_fn, pack->free_fn, true, &fore_sz);
         if (fore_buf) {
-            if (!shoal_pack_parse_shly(fore_buf, fore_sz, &b->fore_layer))
+            if (!shoal_pack_parse_shly(fore_buf, fore_sz, &b->fore_layer)) {
                 pack->free_fn(fore_buf);
-        }
+                goto invalid_scene;
+            }
+        } else if (fore_sz) goto invalid_scene;
     }
 
     // Legacy depth.bin is only loaded if 3D SHLY layers are absent (saves 600KB PSRAM!).
     if (!b->mid_layer.blob) {
         snprintf(path, sizeof(path), "%s/%s/depth.bin", pack->root_dir, pack->habitats[scene].dir);
-        b->depth_map = read_file_alloc(path, depth_bytes, depth_bytes, pack->alloc_fn, pack->free_fn, true, NULL);
+        size_t depth_size;
+        b->depth_map = read_file_alloc(path, depth_bytes, depth_bytes, pack->alloc_fn, pack->free_fn, true, &depth_size);
+        if (!b->depth_map && depth_size) goto invalid_scene;
         if (b->depth_map) {
             build_occ_tiles(b->depth_map, pack->occ_tiles[scene]);
             b->occ_tiles = pack->occ_tiles[scene];
@@ -437,7 +446,9 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
     }
 
     snprintf(path, sizeof(path), "%s/%s/mask.bin", pack->root_dir, pack->habitats[scene].dir);
-    b->mask = read_file_alloc(path, mask_bytes, mask_bytes, pack->alloc_fn, pack->free_fn, true, NULL);
+    size_t mask_size;
+    b->mask = read_file_alloc(path, mask_bytes, mask_bytes, pack->alloc_fn, pack->free_fn, true, &mask_size);
+    if (!b->mask && mask_size) goto invalid_scene;
     if (!b->mid_layer.blob && !b->depth_map && !b->mask) {
         free_scene_buffers(pack, scene);
         return false;
@@ -448,10 +459,16 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
     size_t anim_sz = 0;
     uint8_t *anim_buf = read_file_alloc(path, 0, 3 * 1024 * 1024, pack->alloc_fn, pack->free_fn, true, &anim_sz);
     if (anim_buf) {
-        if (!shoal_pack_parse_shan(anim_buf, anim_sz, &b->anim))
+        if (!shoal_pack_parse_shan(anim_buf, anim_sz, &b->anim)) {
             pack->free_fn(anim_buf);
-    }
+            goto invalid_scene;
+        }
+    } else if (anim_sz) goto invalid_scene;
     return true;
+
+invalid_scene:
+    free_scene_buffers(pack, scene);
+    return false;
 }
 
 static bool load_v2_species(ShoalPack *pack, int idx)
@@ -528,6 +545,7 @@ bool shoal_pack_open(ShoalPack *pack, const char *root_dir,
     if (!pack || !root_dir)
         return false;
     memset(pack, 0, sizeof(*pack));
+    if (strlen(root_dir) >= sizeof(pack->root_dir)) return false;
     snprintf(pack->root_dir, sizeof(pack->root_dir), "%s", root_dir);
     pack->alloc_fn = alloc_fn ? alloc_fn : default_alloc;
     pack->free_fn = free_fn ? free_fn : default_free;
@@ -543,7 +561,7 @@ bool shoal_pack_open(ShoalPack *pack, const char *root_dir,
     size_t idx_sz = 0;
     uint8_t *idx = read_file_alloc(index_path, 0, 65536, pack->alloc_fn, pack->free_fn, false, &idx_sz);
     if (!idx) {
-        if (!load_legacy_v1(pack)) {
+        if (idx_sz || !load_legacy_v1(pack)) {
             shoal_pack_close(pack);
             return false;
         }
@@ -581,6 +599,9 @@ bool shoal_pack_open(ShoalPack *pack, const char *root_dir,
         memcpy(pack->species_entries[i].file, p + 32, 63);
     }
     for (int i = 0; i < kc; ++i, p += 23) {
+        if (!p[20] || p[20] > 8 || p[21] >= sc) goto bad_index;
+        for (int j=0; j<p[20]; ++j)
+            if (p[12+j] >= sc) goto bad_index;
         memcpy(pack->stocks[i].name, p, 11);
         memcpy(pack->stocks[i].members, p + 12, 8);
         pack->stocks[i].member_count = p[20];
@@ -621,45 +642,75 @@ bool shoal_pack_open(ShoalPack *pack, const char *root_dir,
     }
     if (cache_all) {
         for (int i = 0; i < sc; ++i)
-            load_v2_species(pack, i);
+            if (!load_v2_species(pack, i)) goto fail;
     } else {
-        // Load species required by the initial stock immediately.
         const ShoalPackStockEntry *st = &pack->stocks[0];
-        for (uint8_t k = 0; k < st->member_count && k < 8; ++k)
-            load_v2_species(pack, st->members[k]);
-        load_v2_species(pack, st->bottom);
+        for (uint8_t k = 0; k < st->member_count; ++k)
+            if (!load_v2_species(pack, st->members[k])) goto fail;
+        if (!load_v2_species(pack, st->bottom)) goto fail;
     }
     return true;
+
+bad_index:
+    pack->free_fn(idx);
+fail:
+    shoal_pack_close(pack);
+    return false;
+}
+
+void shoal_pack_activate_catalog(const ShoalPack *pack)
+{
+    shoal_catalog_reset_runtime();
+    if (!pack || !pack->loaded_v2)
+        return;
+    for (int i=0; i<pack->stock_count; ++i) {
+        const ShoalPackStockEntry *s = &pack->stocks[i];
+        shoal_catalog_register_stock(i, s->name, s->members, s->member_count, s->bottom, s->marine != 0);
+    }
+    for (int i=0; i<pack->species_count; ++i)
+        if (pack->assets.species[i].loaded || pack->assets.species[i].id[0])
+            shoal_catalog_register_species(i, &pack->assets.species[i]);
 }
 
 bool shoal_pack_select_scene(ShoalPack *pack, int scene)
 {
     if (!pack || scene < 0 || scene >= pack->habitat_count)
         return false;
-    if (!pack->loaded_v2) {
-        pack->active_scene = scene;
-        pack->lit_valid = false;
+    int old = pack->active_scene;
+    if (old == scene)
         return true;
+    if (pack->loaded_v2) {
+        if (!pack->cache_all && old >= 0) {
+            free_scene_buffers(pack, old);
+            pack->active_scene = -1;
+        }
+        if (!load_v2_scene(pack, scene)) {
+            if (!pack->cache_all && old >= 0) {
+                if (load_v2_scene(pack, old))
+                    pack->active_scene = old;
+                pack->lit_scene = -1;
+                pack->lit_valid = false;
+            }
+            return false;
+        }
     }
-    if (!pack->cache_all && pack->active_scene >= 0 && pack->active_scene != scene) {
-        free_scene_buffers(pack, pack->active_scene);
-    }
-    if (!load_v2_scene(pack, scene))
-        return false;
+    if (old >= 0)
+        pack->assets.scenes[old].lit_pixels = NULL;
     pack->active_scene = scene;
+    pack->lit_scene = -1;
     pack->lit_valid = false;
     return true;
 }
 
 bool shoal_pack_sync_species(ShoalPack *pack, const Shoal *world)
 {
-    if (!pack || !world || !pack->loaded_v2)
-        return true;
+    if (!pack || !world) return false;
+    if (!pack->loaded_v2) return true;
     bool needed[SHOAL_MAX_SPECIES] = {0};
     for (unsigned i = 0; i < world->count && i < SHOAL_MAX_FISH; ++i) {
         int sp = world->fish[i].species;
-        if (sp >= 0 && sp < pack->species_count)
-            needed[sp] = true;
+        if (sp < 0 || sp >= pack->species_count) return false;
+        needed[sp] = true;
     }
     // Always keep Neon Tetra resident if breeding nurseries exist
     if (pack->species_count > 0)
@@ -715,11 +766,12 @@ bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_pe
     }
 
     bool cam_moved = (far_ox != pack->lit_cam_ox);
-    bool changed = !pack->lit_valid || pack->lit_scene != sc || cam_moved ||
-                   abs((int)target.r_gain - (int)pack->lit_state.r_gain) >= 2 ||
-                   abs((int)target.g_gain - (int)pack->lit_state.g_gain) >= 2 ||
-                   abs((int)target.b_gain - (int)pack->lit_state.b_gain) >= 2 ||
-                   abs((int)target.night_factor - (int)pack->lit_state.night_factor) >= 4;
+    bool new_light = abs((int)target.r_gain - pack->lit_state.r_gain) >= 2 ||
+                     abs((int)target.g_gain - pack->lit_state.g_gain) >= 2 ||
+                     abs((int)target.b_gain - pack->lit_state.b_gain) >= 2 ||
+                     abs((int)target.night_factor - pack->lit_state.night_factor) >= 4;
+    bool changed = pack->lit_scene != sc || cam_moved ||
+                   ((pack->lit_valid || rows_per_call <= 0) && new_light);
     if (changed) {
         pack->lit_scene = sc;
         pack->lit_cam_ox = far_ox;
@@ -729,7 +781,7 @@ bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_pe
     }
     if (!pack->lit_valid) {
         // When camera pans under non-day lighting, grade all 600 rows immediately so far stays locked!
-        int step = (rows_per_call <= 0 || cam_moved) ? SHOAL_HEIGHT : rows_per_call;
+        int step = (rows_per_call <= 0 || rows_per_call > SHOAL_HEIGHT || cam_moved) ? SHOAL_HEIGHT : rows_per_call;
         int y0 = pack->lit_row_cursor;
         int y1 = y0 + step;
         if (y1 > SHOAL_HEIGHT) y1 = SHOAL_HEIGHT;
@@ -819,31 +871,62 @@ bool shoal_pack_save_state(const ShoalPack *pack, const Shoal *world)
     }
     blob.crc = crc32_bytes((const uint8_t *)&blob + 12, sizeof(blob) - 12);
 
-    char path[256];
+    char path[256], staged[256], backup[256];
     snprintf(path, sizeof(path), "%s/aquarium.sav", pack->root_dir);
-    FILE *f = fopen(path, "wb");
-    if (!f)
+    snprintf(staged, sizeof(staged), "%s/aquarium.tmp", pack->root_dir);
+    snprintf(backup, sizeof(backup), "%s/aquarium.bak", pack->root_dir);
+    FILE *f = fopen(staged, "wb");
+    if (!f) return false;
+    bool complete = fwrite(&blob, 1, sizeof(blob), f) == sizeof(blob);
+    if (fclose(f) || !complete) {
+        remove(staged);
         return false;
-    bool ok = fwrite(&blob, 1, sizeof(blob), f) == sizeof(blob);
+    }
+    if (rename(staged, path) == 0) {
+        remove(backup);
+        return true;
+    }
+    // FatFs refuses to rename over an existing file. Keep the old save recoverable.
+    if (errno == EEXIST) {
+        remove(backup);
+        if (rename(path, backup) == 0) {
+            if (rename(staged, path) == 0) {
+                remove(backup);
+                return true;
+            }
+            rename(backup, path);
+        }
+    }
+    remove(staged);
+    return false;
+}
+
+static bool read_save(const char *dir, const char *name, ShoalSaveBlob *blob)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    bool ok = fread(blob, 1, sizeof(*blob), f) == sizeof(*blob) && fgetc(f) == EOF && !ferror(f);
     fclose(f);
-    return ok;
+    if (!ok || memcmp(blob->magic, "SHSV", 4) || blob->version != 1 ||
+        blob->crc != crc32_bytes((const uint8_t *)blob + 12, sizeof(*blob) - 12) ||
+        blob->mode < 0 || blob->mode >= 3 || !isfinite(blob->day_phase) ||
+        blob->day_phase < 0 || blob->day_phase > 1 ||
+        !blob->fish_count || blob->fish_count > SHOAL_MAX_FISH)
+        return false;
+    for (unsigned i=0; i<blob->fish_count; ++i)
+        if (!isfinite(blob->fish[i].size)) return false;
+    return true;
 }
 
 bool shoal_pack_load_state(const ShoalPack *pack, Shoal *world)
 {
     if (!pack || !world || !pack->root_dir[0])
         return false;
-    char path[256];
-    snprintf(path, sizeof(path), "%s/aquarium.sav", pack->root_dir);
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return false;
     ShoalSaveBlob blob;
-    bool ok = fread(&blob, 1, sizeof(blob), f) == sizeof(blob);
-    fclose(f);
-    if (!ok || memcmp(blob.magic, "SHSV", 4) != 0 || blob.version != 1)
-        return false;
-    if (blob.crc != crc32_bytes((const uint8_t *)&blob + 12, sizeof(blob) - 12))
+    if (!read_save(pack->root_dir, "aquarium.sav", &blob) &&
+        !read_save(pack->root_dir, "aquarium.bak", &blob))
         return false;
 
     if (blob.scene >= 0 && blob.scene < world->scene_count)
@@ -860,18 +943,15 @@ bool shoal_pack_load_state(const ShoalPack *pack, Shoal *world)
     world->current_scale = blob.current_scale >= 0.0f && blob.current_scale <= 2.5f ? blob.current_scale : 1.0f;
 
     if (blob.fish_count > 0 && blob.fish_count <= SHOAL_MAX_FISH) {
-        while (world->count > blob.fish_count)
-            shoal_remove_fish(world, world->count - 1);
+        // Positions are not persisted. Initialize each restored species with its own habitat and home.
+        shoal_feeding_release(world);
+        world->count = 0;
         for (uint32_t i = 0; i < blob.fish_count; ++i) {
             int sp = blob.fish[i].species;
             if (sp < 0 || sp >= world->species_count)
                 sp = 0;
-            if (i >= world->count) {
-                if (!shoal_spawn_fish(world, sp))
-                    break;
-            } else {
-                world->fish[i].species = sp;
-            }
+            if (!shoal_spawn_fish(world, sp))
+                return false;
             world->fish[i].size = blob.fish[i].size > 0.2f ? blob.fish[i].size : 0.9f;
             world->fish[i].female = blob.fish[i].female != 0;
             world->fish[i].albino = blob.fish[i].albino != 0;

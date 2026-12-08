@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_catalog.h"
 #include "shoal_ecology.h"
+#include "shoal_footprints.h"
 #include "shoal_feeding.h"
 #include <math.h>
 #include <string.h>
@@ -515,6 +516,7 @@ void shoal_bind_assets(Shoal *world, const ShoalAssets *assets)
 {
     if (!world || !assets)
         return;
+    shoal_render_invalidate_assets();
     if (assets->scene_count > 0 && assets->scene_count <= SHOAL_MAX_SCENES)
         world->scene_count = assets->scene_count;
     if (assets->species_count > 0 && assets->species_count <= SHOAL_MAX_SPECIES)
@@ -522,10 +524,10 @@ void shoal_bind_assets(Shoal *world, const ShoalAssets *assets)
     if (assets->stock_count > 0 && assets->stock_count <= SHOAL_MAX_STOCKS)
         world->stock_count = assets->stock_count;
     world->v2_optics = true;
-    world->diorama_3d = false;
+    world->diorama_3d = world->scene >= 0 && world->scene < world->scene_count &&
+                        assets->scenes[world->scene].mid_layer.blob != NULL;
+    memset(world->anim_meta, 0, sizeof(world->anim_meta));
     for (int i = 0; i < world->scene_count && i < SHOAL_MAX_SCENES; ++i) {
-        if (assets->scenes[i].mid_layer.blob != NULL)
-            world->diorama_3d = true;
         const ShoalAnim *an = &assets->scenes[i].anim;
         if (an->blob && an->patch_count > 0) {
             world->anim_meta[i].patch_count = an->patch_count;

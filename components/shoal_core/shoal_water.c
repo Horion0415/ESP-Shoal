@@ -191,8 +191,14 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
     if (x0 >= x1 || y0 >= y1)
         return;
 
-    const uint16_t *pal = patch->palette;
     uint16_t lit_pal[256];
+    const uint16_t *pal;
+    if ((uintptr_t)patch->palette & 1u) {
+        memcpy(lit_pal, patch->palette, sizeof(lit_pal));
+        pal = lit_pal;
+    } else {
+        pal = (const uint16_t *)patch->palette;
+    }
     if (light && (light->r_gain != 128 || light->g_gain != 128 ||
                   light->b_gain != 128 || light->night_factor != 0)) {
         int rg = light->r_gain, gg = light->g_gain, bg = light->b_gain;

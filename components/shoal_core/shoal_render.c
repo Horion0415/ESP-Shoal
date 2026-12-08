@@ -64,6 +64,17 @@ static inline int cam_dy_for_z(float cam_y, float z)
     return (int)roundf(-cam_y * (z * 0.04f));
 }
 
+static void fish_position(const ShoalFish *f, float cam_x, float cam_y, int *x, int *y)
+{
+    *x = (int)f->x + cam_dx_for_z(cam_x, f->z);
+    *y = (int)(f->y + f->z * .12f) + cam_dy_for_z(cam_y, f->z);
+}
+
+void shoal_fish_screen_position(const Shoal *world, const ShoalFish *fish, int *x, int *y)
+{
+    fish_position(fish, world->cam_x, world->cam_y, x, y);
+}
+
 static inline int layer_src_ox(int layer_w, float cam_x, float gain)
 {
     if (layer_w <= SHOAL_WIDTH)
@@ -85,12 +96,13 @@ static SHOAL_IRAM void draw_shly_layer(const ShoalLayer *lay, int src_ox,
     int ty0 = c->y / 60;
     int ty1 = (c->b - 1) / 60;
     if (tx0 < 0) tx0 = 0;
-    if (tx1 > 17) tx1 = 17;
+    int columns = (lay->width + 63) / 64;
+    if (tx1 >= columns) tx1 = columns - 1;
     if (ty0 < 0) ty0 = 0;
     if (ty1 > 9) ty1 = 9;
     bool any_tile = false;
     for (int ty = ty0; !any_tile && ty <= ty1; ++ty) {
-        int row_base = ty * 18;
+        int row_base = ty * columns;
         for (int tx = tx0; tx <= tx1; ++tx) {
             int bit = row_base + tx;
             if (lay->tile_mask[bit >> 3] & (1u << (bit & 7))) {
@@ -124,16 +136,16 @@ static SHOAL_IRAM void draw_shly_layer(const ShoalLayer *lay, int src_ox,
 
     int y0 = c->y < 0 ? 0 : c->y;
     int y1 = c->b > (int)lay->height ? (int)lay->height : c->b;
-    const uint32_t *offs = lay->row_offsets;
+    const uint8_t *offs = lay->row_offsets;
     const uint8_t *stream = lay->stream;
 
     for (int py = y0; py < y1; ++py) {
-        uint32_t o0 = offs[py], o1 = offs[py + 1];
+        uint32_t o0 = le32(offs + 4*py), o1 = le32(offs + 4*(py+1));
         if (o0 == o1)
             continue;
         const uint8_t *p = stream + o0;
         const uint8_t *end = stream + o1;
-        uint16_t *row_dst = c->out + (py - c->y) * c->stride - c->x;
+        uint16_t *row_dst = c->out + (py - c->y) * c->stride;
 
         while (p < end) {
             int sx0 = (int)le16(p);
@@ -157,7 +169,7 @@ static SHOAL_IRAM void draw_shly_layer(const ShoalLayer *lay, int src_ox,
             int rx = dx1 < c->r ? dx1 : c->r;
             int s0 = lx - dx0;
             int n = rx - lx;
-            uint16_t *dst = row_dst + lx;
+            uint16_t *dst = row_dst + (lx-c->x);
 
             if (opaque) {
                 if (!graded) {
@@ -304,8 +316,8 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
     // Keep visual size consistent when high-res SHL5 sprites use larger canvas dimensions.
     float canvas_norm = (float)SHOAL_ATLAS_W / (float)sv.tile_w;
     float draw_scale = scale * canvas_norm;
-    int cx = (int)f->x + cam_dx_for_z(cam_x, f->z);
-    int cy = (int)(f->y + f->z * .12f) + cam_dy_for_z(cam_y, f->z);
+    int cx, cy;
+    fish_position(f, cam_x, cam_y, &cx, &cy);
     int tilt = (int)((f->lift * 11.f + f->pitch * 7.f));
     float half_w = sv.tile_w * 0.56f * draw_scale;
     float half_h = sv.tile_h * 0.65f * draw_scale;
@@ -390,12 +402,18 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
             if (p.bend[i] < low) low = p.bend[i];
             if (p.bend[i] > high) high = p.bend[i];
         }
-        int p0 = phase % SHOAL_PHASES;
-        int p1 = near_phase % SHOAL_PHASES;
+        int cycle0 = phase * SHOAL_PHASES, cycle1 = near_phase * SHOAL_PHASES;
+        int p0 = cycle0 / sv.phases, p1 = cycle1 / sv.phases;
+        int r0 = cycle0 % sv.phases, r1 = cycle1 % sv.phases;
         if (angle >= 3 && angle <= 7) {
             static const int projected[5] = {38, 20, 0, -20, -38}; // -sin(yaw) in Q6.
             for (int i = 0; i < 9; ++i) {
-                int delta = caudal_wave[p1][i] - caudal_wave[p0][i];
+                int first = caudal_wave[p0][i], next = caudal_wave[p1][i];
+                if (sv.phases != SHOAL_PHASES) {
+                    first += (caudal_wave[(p0+1)%SHOAL_PHASES][i]-first)*r0/sv.phases;
+                    next += (caudal_wave[(p1+1)%SHOAL_PHASES][i]-next)*r1/sv.phases;
+                }
+                int delta = next - first;
                 p.sweep[i] = (int8_t)(delta * projected[angle - 3] * ap / 4096);
             }
             p.tail_shift = p.sweep[0] * 512;
@@ -670,6 +688,14 @@ typedef struct {
     FishProjection pose;
 } FishProjCache;
 static FishProjCache s_proj_cache[SHOAL_MAX_FISH];
+
+void shoal_render_invalidate_assets(void)
+{
+    for (int i = 0; i < SHOAL_MAX_FISH; ++i) {
+        s_proj_cache[i].valid = false;
+        s_fish_pal_cache[i].valid = false;
+    }
+}
 
 static FishProjection project_fish_cached(const ShoalFish *f, int slot, float cam_x, float cam_y,
                                           const ShoalAssets *assets, const Clip *clip)

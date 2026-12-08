@@ -77,9 +77,12 @@ bool shoal_pack_sync_species(ShoalPack *pack, const Shoal *world);
 // Returns true if the lit backdrop changed this call.
 bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_per_call);
 
+// Restore this pack's traits and stock definitions after examining another pack.
+void shoal_pack_activate_catalog(const ShoalPack *pack);
+
 // Release all dynamically allocated pack buffers.
 void shoal_pack_close(ShoalPack *pack);
 
-// Persistent ecosystem save/load (<root_dir>/save/aquarium.sav).
+// Persistent ecosystem save/load (<root_dir>/aquarium.sav).
 bool shoal_pack_save_state(const ShoalPack *pack, const Shoal *world);
 bool shoal_pack_load_state(const ShoalPack *pack, Shoal *world);

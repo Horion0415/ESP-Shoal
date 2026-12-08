@@ -171,7 +171,7 @@ typedef struct {
     int16_t x, y, w, h;
     uint16_t frame_count;
     uint16_t flags;
-    const uint16_t *palette; // 256-entry RGB565 palette dedicated to this cinemagraph patch
+    const uint8_t *palette; // 256 little-endian RGB565 words; patch payloads need not be aligned.
     const uint8_t *frames;   // frame_count * w * h 8-bit indices
 } ShoalAnimPatch;
 
@@ -235,12 +235,12 @@ typedef struct {
 typedef struct {
     const uint8_t *blob;          // Raw SHLY RLE layer bytes
     size_t blob_size;
-    const uint32_t *row_offsets;  // height + 1 byte offsets into stream
+    const uint8_t *row_offsets;   // height + 1 little-endian 32-bit stream offsets
     const uint8_t *stream;        // RLE span stream
     uint16_t width;
     uint16_t height;
     int16_t z_plane;              // World Z depth of this physical diorama plane (0=mid, +105=fore)
-    uint8_t tile_mask[24];        // Coarse 18x10 tile occupancy bitmask (64x60px tiles in source coords)
+    uint8_t tile_mask[28];        // 22 x 10 tiles cover the maximum 1408 x 600 layer.
 } ShoalLayer;
 
 typedef struct {
@@ -284,6 +284,7 @@ void shoal_cycle_light_mode(Shoal *world);
 void shoal_startle(Shoal *world, int x, int y);
 void shoal_tap(Shoal *world, int x, int y);
 void shoal_pointer_lure(Shoal *world, int x, int y, bool active);
+void shoal_fish_screen_position(const Shoal *world, const ShoalFish *fish, int *x, int *y);
 void shoal_set_camera(Shoal *world, float cam_x, float cam_y);
 void shoal_set_parallax_auto(Shoal *world, bool enabled);
 void shoal_feed(Shoal *world, int screen_x, int screen_y);
