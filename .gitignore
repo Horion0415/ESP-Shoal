@@ -1,7 +1,21 @@
-/build*/
+# ESP-IDF and CMake
+build/
+/build-*/
+/build_*/
+cmake-build-*/
 /sdkconfig
 /sdkconfig.old
 /managed_components/
-__pycache__/
+CMakeUserPresets.json
+compile_commands.json
+
+# Local simulator reports and tool caches
+/reports/
+/.cache/
 .venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# Desktop metadata
 .DS_Store

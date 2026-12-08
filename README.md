@@ -85,7 +85,7 @@ Board FPS counts completed GSP frames. S31 VSYNC measured 42.09–42.28 Hz at th
 Open the repository in Codex and invoke `$esp-shoal-diy` to change a fish or habitat. The English [DIY skill](.agents/skills/esp-shoal-diy/SKILL.md) is also a standalone guide. To replay feeding and capture native PNGs in a new report directory, run
 
 ```sh
-python3 simulator/run.py --scenario simulator/scenarios/feeding.json --report-dir /tmp/shoal-feeding
+python3 simulator/run.py --scenario simulator/scenarios/feeding.json --report-dir reports/feeding
 ```
 
 | Change | Entry point |
@@ -107,9 +107,9 @@ Both frontends compile [the same GSP scene](scenes/aquarium.json). Each advances
 Run the host regression for feeding, breeding, habitat residency, the river encounter, occlusion and partial redraws.
 
 ```sh
-cmake -S tests -B /tmp/shoal-tests
-cmake --build /tmp/shoal-tests
-ctest --test-dir /tmp/shoal-tests --output-on-failure
+cmake -S tests -B build-host
+cmake --build build-host
+ctest --test-dir build-host --output-on-failure
 ```
 
 ## License
