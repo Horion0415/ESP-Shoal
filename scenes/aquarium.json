@@ -1,0 +1,8 @@
+{
+  "screen": "aquarium", "w": 1024, "h": 600, "screen_bg": "#173A33",
+  "objects": [
+    {"type":"layer", "parent":-1, "x":0, "y":0, "w":1024, "h":600},
+    {"type":"image", "parent":0, "name":"habitat", "bind":"habitat",
+     "x":0, "y":0, "w":1024, "h":600, "image":"water.png", "codec":"lossless"}
+  ]
+}

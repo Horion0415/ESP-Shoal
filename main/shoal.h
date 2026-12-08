@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+enum {
+    SHOAL_WIDTH = 1024,
+    SHOAL_HEIGHT = 600,
+    SHOAL_MAX_FISH = 16,
+    SHOAL_MAX_FOOD = 16,
+    SHOAL_ATLAS_W = 120,
+    SHOAL_ATLAS_H = 64,
+    SHOAL_ANGLES = 11,
+    SHOAL_PHASES = 8,
+    SHOAL_SPECIES = 6,
+    SHOAL_SCENES = 3,
+    SHOAL_STOCKS = 7
+};
+typedef struct {
+    int school_size;    // Base population; one additional bottom feeder is added.
+    float cruise_speed; // Simulation units per second.
+} ShoalConfig;
+extern const ShoalConfig shoal_default_config;
+typedef struct {
+    float x, y, z, heading, lift, speed, phase, size, temperament;
+    double next_goal;
+    float goal_x, goal_y, goal_z;
+    int species;
+} ShoalFish;
+typedef struct {
+    float x, y, z, age;
+    int active;
+} ShoalFood;
+typedef struct {
+    ShoalConfig config;
+    ShoalFish fish[SHOAL_MAX_FISH];
+    ShoalFood food[SHOAL_MAX_FOOD];
+    double time, next_school_goal;
+    float school_x, school_y, school_z;
+    float ripple_x, ripple_y, ripple_age;
+    unsigned count, meals, rng;
+    int scene, stock, mode;
+    float scare_x, scare_y, scare_age, challenge_left;
+    unsigned challenge_meals;
+} Shoal;
+typedef struct {
+    const uint16_t *background;
+    const uint8_t *mask;
+    const uint8_t *atlas;
+    const uint16_t *other_background[2];
+    const uint8_t *other_mask[2];
+} ShoalAssets;
+void shoal_init(Shoal *world, uint32_t seed, const ShoalConfig *config);
+// Fixed step in seconds; both frontends use 1/60.
+void shoal_step(Shoal *world, float dt);
+bool shoal_atlas_valid(const uint8_t *bytes, size_t size);
+void shoal_cycle_scene(Shoal *world);
+void shoal_cycle_stock(Shoal *world);
+void shoal_cycle_mode(Shoal *world);
+void shoal_startle(Shoal *world, int x, int y);
+void shoal_tap(Shoal *world, int x, int y);
+void shoal_feed(Shoal *world, int screen_x, int screen_y);
+// RGB565. pixels already points to the clip's top left; stride is in pixels.
+void shoal_render(const Shoal *world, const ShoalAssets *assets, uint16_t *pixels, int stride,
+                  int x, int y, int w, int h);

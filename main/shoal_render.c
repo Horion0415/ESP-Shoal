@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "shoal.h"
+#include <math.h>
+#include <string.h>
+
+#define PI_F 3.14159265f
+#define TAU_F (2.0f * PI_F)
+
+static float limit(float value, float minimum, float maximum)
+{
+    return fminf(maximum, fmaxf(minimum, value));
+}
+
+typedef struct {
+    uint16_t *out;
+    int stride, x, y, r, b;
+} Clip;
+
+static uint16_t blend(unsigned fg, unsigned bg, unsigned a)
+{
+    if (a == 15)
+        return (uint16_t)fg;
+    unsigned rb = ((fg & 0xf81f) * a + (bg & 0xf81f) * (16 - a)) >> 4;
+    unsigned g = ((fg & 0x07e0) * a + (bg & 0x07e0) * (16 - a)) >> 4;
+    return (uint16_t)((rb & 0xf81f) | (g & 0x07e0));
+}
+
+static void dot(Clip *c, int x, int y, unsigned color, unsigned alpha)
+{
+    if (x >= c->x && x < c->r && y >= c->y && y < c->b) {
+        uint16_t *p = c->out + (y - c->y) * c->stride + x - c->x;
+        *p = blend(color, *p, alpha);
+    }
+}
+
+static unsigned le32(const uint8_t *p)
+{
+    return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
+}
+
+enum {
+    ATLAS_DIRECTORY = 12 + 512 * SHOAL_SPECIES,
+    ATLAS_FRAMES = SHOAL_SPECIES * SHOAL_ANGLES * SHOAL_PHASES
+};
+
+bool shoal_atlas_valid(const uint8_t *p, size_t n)
+{
+    if (!p || n < ATLAS_DIRECTORY + (ATLAS_FRAMES + 1) * 4 || memcmp(p, "SHL3", 4) ||
+        p[4] != SHOAL_ATLAS_W || p[5] != SHOAL_ATLAS_H || p[6] != SHOAL_ANGLES ||
+        p[7] != SHOAL_PHASES || p[8] != SHOAL_SPECIES)
+        return false;
+    const uint8_t *dir = p + ATLAS_DIRECTORY;
+    if (le32(dir) != ATLAS_DIRECTORY + (ATLAS_FRAMES + 1) * 4)
+        return false;
+    for (int i = 0; i < ATLAS_FRAMES; i++) {
+        size_t offset = le32(dir + 4 * i), end = le32(dir + 4 * (i + 1));
+        if (offset > n - 4 || end > n)
+            return false;
+        const uint8_t *r = p + offset;
+        if (!r[2] || !r[3] || r[0] + r[2] > SHOAL_ATLAS_W || r[1] + r[3] > SHOAL_ATLAS_H ||
+            end != offset + 4 + (3u * r[2] * r[3] + 1) / 2)
+            return false;
+    }
+    return le32(dir + 4 * ATLAS_FRAMES) == n;
+}
+
+static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, int scene)
+{
+    float facing = cosf(f->heading);
+    float yaw = atan2f(sinf(f->heading), fabsf(facing));
+    float view = (yaw / PI_F + .5f) * (SHOAL_ANGLES - 1);
+    int angle = (int)limit(floorf(view + .5f), 0, SHOAL_ANGLES - 1);
+    int phase = (int)(f->phase * (SHOAL_PHASES / TAU_F)) % SHOAL_PHASES;
+    int index = (f->species * SHOAL_ANGLES + angle) * SHOAL_PHASES + phase;
+    const uint8_t *sprite = assets->atlas + le32(assets->atlas + ATLAS_DIRECTORY + 4 * index);
+    const uint8_t *palette = assets->atlas + 12 + 512 * f->species;
+    int tile_x = sprite[0], tile_y = sprite[1], tile_w = sprite[2], tile_h = sprite[3];
+    float scale = f->size * (1.f + f->z * .0015f);
+    int w = (int)(SHOAL_ATLAS_W * scale), h = (int)(SHOAL_ATLAS_H * scale);
+    int sx = (int)f->x - w / 2, sy = (int)(f->y + f->z * .12f) - h / 2;
+    int tilt = (int)(f->lift * 12);
+    int left = sx > c->x ? sx : c->x, right = sx + w < c->r ? sx + w : c->r;
+    if (left >= right || sy + h + 12 <= c->y || sy - 12 >= c->b)
+        return;
+    int32_t u_step = (SHOAL_ATLAS_W << 12) / w, v_step = (SHOAL_ATLAS_H << 12) / h;
+    for (int px = left; px < right; ++px) {
+        int u = ((px - sx) * u_step) >> 12;
+        if (facing < 0)
+            u = SHOAL_ATLAS_W - 1 - u;
+        if (u < tile_x || u >= tile_x + tile_w)
+            continue;
+        int top = sy + tilt * (u - SHOAL_ATLAS_W / 2) / (SHOAL_ATLAS_W / 2);
+        int start = top > c->y ? top : c->y, end = top + h < c->b ? top + h : c->b;
+        for (int py = start; py < end; ++py) {
+            int v = ((py - top) * v_step) >> 12;
+            if (v < tile_y || v >= tile_y + tile_h)
+                continue;
+            int n = (v - tile_y) * tile_w + u - tile_x;
+            const uint8_t *indices = sprite + 4;
+            unsigned a = (indices[tile_w * tile_h + n / 2] >> ((n & 1) * 4)) & 15;
+            if (!a)
+                continue;
+            int p = py * SHOAL_WIDTH + px;
+            if (f->z < 4 && (assets->mask[p >> 3] & (128 >> (p & 7))))
+                continue;
+            const uint8_t *rgb = palette + 2 * indices[n];
+            unsigned color = rgb[0] | (unsigned)rgb[1] << 8;
+            if (scene == 2) { // Absorption in tannin-stained water.
+                unsigned red = color >> 11, green = (color >> 5) & 63, blue = color & 31;
+                color = (red << 11) | ((green * 14 / 16) << 5) | (blue * 11 / 16);
+            }
+            if (f->z < -48)
+                a = a * 13 / 15;
+            uint16_t *dst = c->out + (py - c->y) * c->stride + px - c->x;
+            *dst = blend(color, *dst, a);
+        }
+    }
+}
+
+// Four-by-seven hand-drawn glyphs keep the on-glass controls readable on both boards.
+static const uint32_t letters[] = {0x699f999, 0xe99e99e, 0x6988896, 0xe99999e, 0xf88e88f, 0xf88e888,
+                                   0x698b996, 0x999f999, 0xe44444e, 0x3111196, 0x9ac8ca9, 0x888888f,
+                                   0x9ff9999, 0x9ddbb99, 0x6999996, 0xe99e888, 0x69999a5, 0xe99eca9,
+                                   0x788611e, 0xf222222, 0x9999996, 0x9999966, 0x9999ff9, 0x9966699,
+                                   0x9996222, 0xf11248f};
+static const uint32_t digits[] = {0x6999996, 0x2622227, 0x691248f, 0xe11611e, 0x999f111,
+                                  0xf88e11e, 0x688e996, 0xf112244, 0x6996996, 0x6997116};
+static void text_pixels(Clip *c, int x, int y, const char *label, unsigned color)
+{
+    for (; *label; ++label, x += 10) {
+        char ch = *label;
+        uint32_t shape = ch >= 'A' && ch <= 'Z'   ? letters[ch - 'A']
+                         : ch >= '0' && ch <= '9' ? digits[ch - '0']
+                         : ch == '/'              ? 0x1122448
+                                                  : 0;
+        for (int row = 0; row < 7; ++row)
+            for (int col = 0; col < 4; ++col)
+                if (shape & (1u << (27 - row * 4 - col))) {
+                    int px = x + 2 * col, py = y + 2 * row;
+                    dot(c, px, py, color, 15);
+                    dot(c, px + 1, py, color, 15);
+                    dot(c, px, py + 1, color, 15);
+                    dot(c, px + 1, py + 1, color, 15);
+                }
+    }
+}
+static void badge(Clip *c, int left, int width, const char *name, unsigned ink)
+{
+    if (c->y >= 45 || c->b <= 8 || c->x >= left + width || c->r <= left)
+        return;
+    for (int y = 8; y < 45; y++) {
+        int edge = y == 8 || y == 44 ? 5 : y == 9 || y == 43 ? 3 : 1;
+        for (int x = left + edge; x < left + width - edge; x++)
+            dot(c, x, y, 0x0842, 10);
+    }
+    text_pixels(c, left + 9, 19, name, ink);
+}
+static void controls(const Shoal *s, Clip *c)
+{
+    if (c->y >= 45 || c->b <= 8)
+        return;
+    static const char *const scenes[] = {"WOOD", "RIVER", "AMBER"};
+    static const char *const stocks[] = {"MIXED", "NEON",   "CHERRY", "RASBORA",
+                                         "HONEY", "BRONZE", "PANDA"};
+    static const char *const modes[] = {"FEED", "KNOCK", "FORAGE"};
+    badge(c, 12, 94, scenes[s->scene], 0xe752);
+    badge(c, 112, 93, stocks[s->stock], 0xe752);
+    badge(c, 211, 97, modes[s->mode], 0xf653);
+    if (s->mode == 2) {
+        char score[] = "0/8 00S";
+        int seconds = (int)ceilf(s->challenge_left);
+        score[0] = (char)('0' + s->challenge_meals);
+        score[4] = (char)('0' + seconds / 10);
+        score[5] = (char)('0' + seconds % 10);
+        badge(c, 315, 97,
+              s->challenge_meals >= 8  ? "COMPLETE"
+              : s->challenge_left <= 0 ? "TIME UP"
+                                       : score,
+              0xff32);
+    }
+}
+// Refract narrow portions of background vegetation around their anchored base.
+static void current(const Shoal *s, const ShoalAssets *a, Clip *c)
+{
+    int sx = s->scene == 0 ? 76 : s->scene == 1 ? 821 : 72;
+    int sy = s->scene == 0 ? 137 : s->scene == 1 ? 130 : 253;
+    int width = 97, height = 84;
+    int start = c->y > sy ? c->y : sy, end = c->b < sy + height ? c->b : sy + height;
+    for (int y = start; y < end; y++) {
+        float v = (float)(y - sy) / height;
+        int d = (int)roundf(1.65f * sinf(s->time * 1.45f + v * 3.1f) * sinf(v * PI_F));
+        if (!d)
+            continue;
+        int inset = (int)(18 * (1 - sinf(v * PI_F)));
+        int l = sx + inset > c->x ? sx + inset : c->x,
+            r = sx + width - inset < c->r ? sx + width - inset : c->r;
+        if (r > l)
+            memcpy(c->out + (y - c->y) * c->stride + l - c->x,
+                   a->background + y * SHOAL_WIDTH + l + d, (size_t)(r - l) * 2);
+    }
+}
+
+void shoal_render(const Shoal *s, const ShoalAssets *a, uint16_t *out, int stride, int x, int y,
+                  int w, int h)
+{
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > SHOAL_WIDTH - x || h > SHOAL_HEIGHT - y ||
+        stride < w)
+        return;
+    Clip c = {out, stride, x, y, x + w, y + h};
+    ShoalAssets selected = *a;
+    if (s->scene) {
+        selected.background = a->other_background[s->scene - 1];
+        selected.mask = a->other_mask[s->scene - 1];
+    }
+    a = &selected;
+    for (int j = 0; j < h; ++j)
+        memcpy(out + j * stride, a->background + (y + j) * SHOAL_WIDTH + x, (size_t)w * 2);
+    current(s, a, &c);
+    // Pinpricks of suspended matter drift at different depths and speeds.
+    for (int i = 0; i < 22; ++i) {
+        float phase = i * 2.39996f;
+        int px = (int)fmodf(47 * i + s->time * (1.7f + i % 3) + 5 * sinf(phase + s->time * .23f) +
+                                SHOAL_WIDTH,
+                            SHOAL_WIDTH);
+        int py = (int)(75 + (i * 83) % 345 + 7 * sinf(phase + s->time * .14f));
+        dot(&c, px, py, 0xdef3, (unsigned)(3 + i % 5));
+        if (i % 4 == 0)
+            dot(&c, px + 1, py, 0xce91, 3);
+    }
+    // Painter's order is stable even when two fish pass at the same depth.
+    unsigned order[SHOAL_MAX_FISH];
+    for (unsigned i = 0; i < s->count; ++i) {
+        unsigned j = i;
+        while (j && s->fish[order[j - 1]].z > s->fish[i].z) {
+            order[j] = order[j - 1];
+            --j;
+        }
+        order[j] = i;
+    }
+    for (unsigned i = 0; i < s->count; ++i)
+        draw_fish(&s->fish[order[i]], a, &c, s->scene);
+    for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
+        const ShoalFood *p = &s->food[j];
+        if (!p->active)
+            continue;
+        int px = (int)p->x, py = (int)(p->y + p->z * .12f);
+        dot(&c, px, py, 0xd547, 15);
+        dot(&c, px + 1, py, 0x8b02, 15);
+        dot(&c, px, py + 1, 0x82a2, 14);
+        dot(&c, px - 1, py, 0xee10, 10);
+    }
+    if (s->ripple_age < 1.1f) {
+        float radius = 3 + 21 * s->ripple_age;
+        unsigned alpha = (unsigned)(9 * (1 - s->ripple_age / 1.1f));
+        for (int j = 0; j < 58; ++j) {
+            float theta = TAU_F * j / 58;
+            dot(&c, (int)(s->ripple_x + radius * cosf(theta)),
+                (int)(s->ripple_y + .38f * radius * sinf(theta)), 0xc6d1, alpha);
+        }
+    }
+    controls(s, &c);
+}
