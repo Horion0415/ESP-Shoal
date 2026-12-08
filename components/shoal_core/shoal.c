@@ -951,12 +951,13 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     speed *= 1.f - .28f * fminf(1.f, fabsf(turn));
     f->speed += (speed - f->speed) * fminf(1.f, dt * 1.65f);
 
-    // Propulsion effort drives tail amplitude & beat cadence (burst vs relaxed glide!)
+    // Body speed decays through a coast while the active tail stroke relaxes.
+    if (feeding || s->scare_age < 1.2f) thrust = 1.f;
     float accel = fmaxf(0.f, (f->speed - prev_speed) / fmaxf(0.005f, dt));
-    float target_effort = limit(0.35f + f->speed * 0.015f + accel * 0.012f + fabsf(f->turn_rate) * 0.25f, 0.25f, 2.0f);
+    float target_effort = limit(.25f + thrust * (.10f + f->speed * .015f + accel * .012f)
+                                + fabsf(f->turn_rate) * .25f, .25f, 2.f);
     f->effort += (target_effort - f->effort) * fminf(1.f, dt * 4.5f);
 
-    if (feeding || s->scare_age < 1.2f) thrust = 1.f;
     f->phase = fmodf(f->phase + dt * thrust * (2.2f + f->speed * .16f + f->effort * 1.1f), TAU_F);
     float facing = cosf(f->heading);
     float vx = facing * f->speed;

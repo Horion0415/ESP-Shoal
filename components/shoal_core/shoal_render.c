@@ -296,13 +296,54 @@ typedef struct {
     int sx, sy, tilt, u_step, v_step, angle, gape, tail_shift;
     int8_t bend[9], sweep[9];
     unsigned signature;
-    bool flipped;
+    bool flipped, sweep_columns;
     ShoalRect rect;
 } FishProjection;
 
 static int mix64(int first, int second, int fraction)
 {
     return first * 64 + (second - first) * fraction;
+}
+
+// Looking slightly down into the tank reveals part of the lateral stroke. A curved
+// tail also shortens in profile; accumulate that length loss from the trunk out.
+static void project_flank_stroke(FishProjection *p, float view, float cycle, float flex,
+                                 int power, int *low, int *high)
+{
+    float broadside = 1.f - fabsf(view - SHOAL_SIDE_VIEW) / 2.5f;
+    if (broadside <= 0.f)
+        return;
+
+    int step = (int)cycle;
+    int first = step % SHOAL_PHASES, next = (first + 1) % SHOAL_PHASES;
+    float fraction = cycle - step;
+    float width = p->sprite[2];
+    float drive = flex * (.46f + .055f * power);
+    float gain = width * drive / (100.f * 8.f);
+    // The blade trails the peduncle. Its visible length contracts as it turns edge-on.
+    int lag = (first + 1) % SHOAL_PHASES, lag_next = (next + 1) % SHOAL_PHASES;
+    float blade = (caudal_wave[lag][0] + fraction *
+                   (caudal_wave[lag_next][0] - caudal_wave[lag][0])) / 66.f;
+    float fold = fminf(.38f, .20f * drive * drive) * blade * blade;
+    float previous = 0.f, shortening = 0.f;
+    float inv_segment = 4.f / width;
+    for (int i = 5; i >= 0; --i) {
+        float wave = caudal_wave[first][i] +
+                     fraction * (caudal_wave[next][i] - caudal_wave[first][i]);
+        float lateral = wave * gain;
+        float slope = lateral - previous;
+        // Each station is one eighth of the flank length: ds - dx ~ dz^2 / (2 ds).
+        shortening += slope * slope * inv_segment;
+        float fin_loss = i < 2 ? (2 - i) * width * .125f * fold : 0.f;
+        int sweep = p->sweep[i] + (int)roundf(8.f * broadside * (shortening + fin_loss));
+        p->sweep[i] = (int8_t)limit(sweep, -120, 120);
+        int bend = p->bend[i] + (int)roundf(.68f * broadside * lateral);
+        p->bend[i] = (int8_t)limit(bend, -24, 24);
+        if (p->bend[i] < *low) *low = p->bend[i];
+        if (p->bend[i] > *high) *high = p->bend[i];
+        previous = lateral;
+    }
+    p->sweep_columns = true;
 }
 
 static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
@@ -328,7 +369,9 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
     bool flipped = fabsf(f->heading) > PI_F * .5f;
     float yaw = flipped ? copysignf(PI_F, f->heading) - f->heading : f->heading;
     float view = limit((yaw / PI_F + .5f) * (sv.angles - 1), 0, (float)(sv.angles - 1));
-    float beat = f->phase * ((float)sv.phases / TAU_F);
+    // Atlas columns run tail to nose. Play the authored wave toward the tail.
+    float cycle = (TAU_F - f->phase) / TAU_F;
+    float beat = cycle * sv.phases;
     int angle = (int)(view + .5f), closest_beat = (int)(beat + .5f);
     int phase = closest_beat % sv.phases;
     int near_angle = angle + (view >= angle ? 1 : -1);
@@ -416,7 +459,7 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
                 int delta = next - first;
                 p.sweep[i] = (int8_t)(delta * projected[angle - 3] * ap / 4096);
             }
-            p.tail_shift = p.sweep[0] * 512;
+            p.sweep_columns = true;
         } else if (angle == 2 || angle == 8) {
             int movement = (int)c[0] - a[0];
             if (movement < -8) movement = -8;
@@ -425,6 +468,15 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
         }
     }
 
+    if (angle >= 3 && angle <= 7) {
+        int power = (int)roundf(limit(f->effort, 0.f, 2.f) * 12.f);
+        float sampled_view = angle + (view >= angle ? av : -av) / 64.f;
+        float sampled_beat = closest_beat + (beat >= closest_beat ? ap : -ap) / 64.f;
+        project_flank_stroke(&p, sampled_view, sampled_beat * SHOAL_PHASES / sv.phases,
+                             shoal_species_info(f->species)->body_flex, power, &low, &high);
+        p.signature = p.signature * 31u + (unsigned)power;
+        p.tail_shift = p.sweep[0] * 512;
+    }
     int tile_x = p.sprite[0], tile_y = p.sprite[1], tile_w = p.sprite[2], tile_h = p.sprite[3];
     int u0 = flipped ? sv.tile_w - tile_x - tile_w : tile_x;
     int left = sx + ((u0 << 12) + p.u_step - 1) / p.u_step;
@@ -683,7 +735,7 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
 typedef struct {
     const uint8_t *src_ptr;
     int species;
-    float x, y, z, heading, lift, pitch, phase, size, gape, bend, cam_x, cam_y;
+    float x, y, z, heading, lift, pitch, phase, size, gape, bend, effort, cam_x, cam_y;
     bool valid;
     FishProjection pose;
 } FishProjCache;
@@ -708,7 +760,7 @@ static FishProjection project_fish_cached(const ShoalFish *f, int slot, float ca
         if (pc->valid && pc->src_ptr == sp_ptr && pc->species == f->species &&
             pc->x == f->x && pc->y == f->y && pc->z == f->z && pc->heading == f->heading &&
             pc->lift == f->lift && pc->pitch == f->pitch && pc->phase == f->phase &&
-            pc->size == f->size && pc->gape == f->gape && pc->bend == f->bend &&
+            pc->size == f->size && pc->gape == f->gape && pc->bend == f->bend && pc->effort == f->effort &&
             pc->cam_x == cam_x && pc->cam_y == cam_y) {
             if (clip && (pc->pose.rect.x + pc->pose.rect.w <= clip->x || pc->pose.rect.x >= clip->r ||
                          pc->pose.rect.y + pc->pose.rect.h <= clip->y || pc->pose.rect.y >= clip->b))
@@ -720,7 +772,7 @@ static FishProjection project_fish_cached(const ShoalFish *f, int slot, float ca
         pc->species = f->species;
         pc->x = f->x; pc->y = f->y; pc->z = f->z;
         pc->heading = f->heading; pc->lift = f->lift; pc->pitch = f->pitch;
-        pc->phase = f->phase; pc->size = f->size; pc->gape = f->gape; pc->bend = f->bend;
+        pc->phase = f->phase; pc->size = f->size; pc->gape = f->gape; pc->bend = f->bend; pc->effort = f->effort;
         pc->cam_x = cam_x; pc->cam_y = cam_y;
         pc->pose = p;
         pc->valid = true;
@@ -803,7 +855,7 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
     int tail_step = pose.tail_shift && (pose.angle == 2 || pose.angle == 8) ? 8192 / tile_w : 0;
     for (int base = left; base < right; base += STRIP) {
         int length = right - base < STRIP ? right - base : STRIP;
-        uint8_t source_x[STRIP];
+        uint8_t source_x[STRIP], x_fraction[STRIP];
         int32_t v_offset[STRIP];
         int8_t seam[STRIP], drop[STRIP];
         bool has_jaw = false;
@@ -812,7 +864,7 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
             if (pose.flipped)
                 fixed = (pose.sv.tile_w << 12) - 1 - fixed;
             int relative = fixed - (tile_x << 12);
-            if (pose.tail_shift && pose.angle >= 3 && pose.angle <= 7) {
+            if (pose.sweep_columns) {
                 int section = (relative >> 12) * section_step;
                 if (section < 0) section = 0;
                 if (section > 2048) section = 2048;
@@ -831,6 +883,7 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
             }
             int u = tile_x + local_u;
             source_x[j] = (uint8_t)local_u;
+            x_fraction[j] = (uint8_t)((relative >> 8) & 15);
             int section = local_u * section_step;
             int midline = sample_curve(pose.bend, section);
             v_offset[j] =
@@ -889,9 +942,9 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                         if (((opacity[n1 >> 1] >> ((n1 & 1) * 4)) & 15u) == 15u) {
                             uint16_t c1 = lit_pal[indices[n1]];
                             if (c1 != color) {
-                                int f_pos = (px - sx) * u_step;
-                                unsigned ufrac = (unsigned)((pose.flipped ? (4095 - (f_pos & 4095)) : (f_pos & 4095)) >> 8);
-                                if (ufrac >= 2u && ufrac <= 13u)
+                                unsigned ufrac = x_fraction[j];
+                                if (ufrac >= 14u) color = c1;
+                                else if (ufrac >= 2u)
                                     color = blend(c1, color, ufrac);
                             }
                         }
@@ -948,9 +1001,9 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                     if (((opacity[n1 >> 1] >> ((n1 & 1) * 4)) & 15u) == 15u) {
                         uint16_t c1 = lit_pal[indices[n1]];
                         if (c1 != color) {
-                            int f_pos = (px - sx) * u_step;
-                            unsigned ufrac = (unsigned)((pose.flipped ? (4095 - (f_pos & 4095)) : (f_pos & 4095)) >> 8);
-                            if (ufrac >= 2u && ufrac <= 13u)
+                            unsigned ufrac = x_fraction[j];
+                            if (ufrac >= 14u) color = c1;
+                            else if (ufrac >= 2u)
                                 color = blend(c1, color, ufrac);
                         }
                     }

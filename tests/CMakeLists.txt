@@ -30,3 +30,8 @@ find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME studio_export COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_export.py")
 endif()
+
+add_executable(fin_motion_test fin_motion.c)
+target_link_libraries(fin_motion_test PRIVATE shoal_core)
+add_test(NAME fin_motion COMMAND fin_motion_test)
+set_tests_properties(fin_motion PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
