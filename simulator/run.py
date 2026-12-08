@@ -35,6 +35,13 @@ def host(args):
     env = {**os.environ, "SHOAL_SEED": str(args.seed), "SHOAL_FPS": str(args.fps)}
     if args.school_size is not None:
         env["SHOAL_SCHOOL_SIZE"] = str(args.school_size)
+    manifest = backend.build()
+    if args.prepare or args.scenario:
+        binary = Path(manifest["executable"])
+        checker = binary.with_name("aquarium_check_assets" + binary.suffix)
+        subprocess.run([checker], cwd=args.assets_dir, check=True)
+    if args.prepare:
+        return
     if args.scenario:
         options = [
             "--host",
@@ -47,14 +54,16 @@ def host(args):
             options.extend(["--report-dir", args.report_dir.resolve()])
         backend.run_tool("run.py", options, cwd=args.assets_dir, env=env)
         return
-    manifest = backend.build()
-    if args.prepare:
-        return
     handler = functools.partial(Web, directory=str(ROOT / "simulator/web"))
     with (
         ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server,
         open_session(
-            backend, manifest, asset_dir=args.assets_dir, env=env, fps=args.fps
+            backend,
+            manifest,
+            asset_dir=args.assets_dir,
+            env=env,
+            fps=args.fps,
+            ready_env="SHOAL_BACKEND_READY",
         ) as session,
     ):
         info, process, app = session
@@ -104,7 +113,7 @@ def main():
     parser.add_argument(
         "--prepare",
         action="store_true",
-        help="prepare tools and build without starting",
+        help="build and validate the selected asset directory without starting",
     )
     parser.add_argument(
         "--ready-file", type=Path, help="write resolved local endpoints as JSON"

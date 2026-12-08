@@ -152,7 +152,7 @@ def stop(process):
 
 
 @contextmanager
-def open_session(backend, manifest, *, asset_dir, env=None, fps=60):
+def open_session(backend, manifest, *, asset_dir, env=None, fps=60, ready_env=None):
     """Yield the official endpoints and child processes until the caller exits."""
     with (
         tempfile.TemporaryDirectory(prefix="gsp-session-") as tmp,
@@ -190,10 +190,29 @@ def open_session(backend, manifest, *, asset_dir, env=None, fps=60):
                 raise RuntimeError("GSP host did not announce its endpoints")
             time.sleep(0.05)
         info = json.loads(ready.read_text())
+        app_env = env
+        app_ready = Path(tmp) / "backend.ready"
+        if ready_env:
+            app_env = {
+                **(os.environ if env is None else env),
+                ready_env: str(app_ready),
+            }
         app = subprocess.Popen(
             [manifest["executable"], "--endpoint", info["backend"]],
             cwd=asset_dir,
-            env=env,
+            env=app_env,
         )
         children.callback(stop, app)
+        if ready_env:
+            deadline = time.monotonic() + 40
+            while not app_ready.is_file():
+                if app.poll() is not None or host.poll() is not None:
+                    raise RuntimeError(
+                        "The native backend exited during initialization"
+                    )
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "The native backend did not finish initialization"
+                    )
+                time.sleep(0.025)
         yield info, host, app

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_damage.h"
+#include "assets.h"
 #define GSP_BUNDLE_ENABLE_RAW_IDS
 #include "bundle_gsp.h"
 #include "gsp_sim_bridge.h"
@@ -17,31 +18,6 @@ static bool pressed;
 static void *timer;
 static uint64_t previous_ms;
 static unsigned remainder;
-
-// The launcher selects the packed asset directory.
-static void *read_asset(const char *name, size_t expected_size, size_t *out_size)
-{
-    FILE *file = fopen(name, "rb");
-    uint8_t *data = NULL;
-    if (file && fseek(file, 0, SEEK_END) == 0) {
-        long bytes = ftell(file);
-        if (bytes > 0 && (!expected_size || (size_t)bytes == expected_size) &&
-            fseek(file, 0, SEEK_SET) == 0) {
-            data = malloc((size_t)bytes);
-            if (data && fread(data, 1, (size_t)bytes, file) != (size_t)bytes) {
-                free(data);
-                data = NULL;
-            }
-            if (data && out_size)
-                *out_size = (size_t)bytes;
-        }
-    }
-    if (!data)
-        fprintf(stderr, "ESP-Shoal: could not load %s\n", name);
-    if (file)
-        fclose(file);
-    return data;
-}
 
 static void draw(const esp_gsp_canvas_surface_t *s, void *ctx)
 {
@@ -98,38 +74,10 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     }
 }
 
-static void release_assets(void)
-{
-    for (int i = 0; i < SHOAL_SCENES; ++i) {
-        free((void *)assets.scenes[i].pixels);
-        free((void *)assets.scenes[i].mask);
-    }
-    free((void *)assets.atlas);
-    assets = (ShoalAssets){0};
-}
-
 esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
 {
-    const size_t background_bytes = SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(uint16_t);
-    const size_t mask_bytes = SHOAL_WIDTH * SHOAL_HEIGHT / 8;
-    size_t atlas_bytes = 0;
-    const char *const backgrounds[] = {"habitat.rgb565", "riverbank.rgb565", "blackwater.rgb565"};
-    const char *const masks[] = {"habitat-mask.bin", "riverbank-mask.bin", "blackwater-mask.bin"};
-    for (int i = 0; i < SHOAL_SCENES; ++i) {
-        assets.scenes[i].pixels = read_asset(backgrounds[i], background_bytes, NULL);
-        assets.scenes[i].mask = read_asset(masks[i], mask_bytes, NULL);
-        if (!assets.scenes[i].pixels || !assets.scenes[i].mask) {
-            release_assets();
-            return ESP_GSP_FAIL;
-        }
-    }
-    assets.atlas = read_asset("fish-atlas.bin", 0, &atlas_bytes);
-    if (!shoal_atlas_valid(assets.atlas, atlas_bytes)) {
-        fprintf(stderr, "ESP-Shoal: invalid fish-atlas.bin (%zu bytes). Rebuild with tools/pack_fish.py.\n", atlas_bytes);
-        release_assets();
+    if (!aquarium_assets_load(&assets))
         return ESP_GSP_FAIL;
-    }
-
     damage = (ShoalDamage){0};
     change_count = 0;
     ShoalConfig config = shoal_default_config;
@@ -157,7 +105,17 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     timer = esp_gsp_timer_create(ui, period_ms, tick, NULL);
     fprintf(stderr, "ESP-Shoal: GSP canvas 1024x600, %u fish, seed 0x%08x\n", world.count,
             seed ? (uint32_t)strtoul(seed, NULL, 0) : 0x53484f41u);
-    return timer ? ESP_GSP_OK : ESP_GSP_ERR_NO_MEM;
+    if (!timer)
+        return ESP_GSP_ERR_NO_MEM;
+    const char *ready_path = getenv("SHOAL_BACKEND_READY");
+    if (ready_path) {
+        FILE *ready = fopen(ready_path, "wb");
+        if (!ready)
+            return ESP_GSP_FAIL;
+        if (fclose(ready))
+            return ESP_GSP_FAIL;
+    }
+    return ESP_GSP_OK;
 }
 
 void gsp_bridge_app_deinit(esp_gsp_handle_t ui)
@@ -166,6 +124,6 @@ void gsp_bridge_app_deinit(esp_gsp_handle_t ui)
         esp_gsp_timer_delete(ui, timer);
     esp_gsp_set_pointer_observer(ui, NULL, NULL);
     esp_gsp_canvas_stop(ui, GSP_AQUARIUM_BIND_HABITAT);
-    release_assets();
+    aquarium_assets_release(&assets);
     timer = NULL;
 }
