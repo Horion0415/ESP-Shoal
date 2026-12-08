@@ -96,6 +96,61 @@ static void check_lit_surfaces(uint16_t *pattern, uint16_t *out)
     }
 }
 
+static void check_water_input(const ShoalAssets *assets, uint16_t *calm, uint16_t *disturbed)
+{
+    Shoal world;
+    shoal_init(&world, 42, &shoal_default_config);
+    size_t bytes = SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(*calm);
+    for (int scene = 0; scene < SHOAL_SCENES; ++scene) {
+        world.scene = scene;
+        world.ripple_age = 10;
+        ShoalFootprint patches[SHOAL_WATER_PATCHES];
+        shoal_water_footprints(&world, patches);
+        ShoalFootprint light = patches[3];
+        ShoalBackdrop bg = assets->scenes[scene];
+        memcpy(calm, bg.pixels, bytes);
+        shoal_water_draw(&world, &bg, calm, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+        shoal_tap(&world, light.x + light.w/2, light.y + light.h/2);
+        world.ripple_age = .17f;
+        memcpy(disturbed, bg.pixels, bytes);
+        shoal_water_draw(&world, &bg, disturbed, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+        CHECK(memcmp(calm, disturbed, bytes) != 0);
+        world.ripple_age = 3;
+        memcpy(disturbed, bg.pixels, bytes);
+        shoal_water_draw(&world, &bg, disturbed, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+        CHECK(memcmp(calm, disturbed, bytes) == 0);
+    }
+}
+
+static void check_swallow(void)
+{
+    Shoal w;
+    shoal_init(&w, 42, &shoal_default_config);
+    w.mode = 2;
+    w.challenge_left = 45;
+    for (unsigned i = 0; i < w.count; ++i) w.fish[i].x = 860;
+    ShoalFish *f = &w.fish[0];
+    f->x = 400; f->y = 220; f->z = 0; f->size = 1; f->heading = 0;
+    f->speed = 0;
+    w.food[0] = (ShoalFood){.active = true, .x = 459, .y = 224, .z = 0};
+    w.food[1] = (ShoalFood){.active = true, .x = 394, .y = 220, .z = 0};
+    shoal_step(&w, 1.f/60);
+    CHECK(w.food[0].eater == 1 && w.food[1].active && !w.food[1].eater && !w.meals);
+    w.food[1].active = false;
+    unsigned opening = 0;
+    while (w.food[0].active && opening < 40) {
+        shoal_step(&w, 1.f/60);
+        if (w.food[0].active) CHECK(w.food[0].eater == 1 && f->gape > 0);
+        ++opening;
+    }
+    CHECK(opening >= 6 && opening < 40 && f->gape > .95f);
+    CHECK(w.meals == 1 && w.challenge_meals == 1 && !w.food[0].active);
+    for (unsigned i = 0; i < 22; ++i)
+        shoal_step(&w, 1.f/60);
+    CHECK(f->gape == 0 && w.meals == 1);
+    puts("Pellet capture, jaw opening and swallow recovery agree");
+}
+
 static void check_damage(const ShoalAssets *assets, uint16_t *reference, uint16_t *retained)
 {
     Shoal world;
@@ -312,7 +367,9 @@ int main(int argc, char **argv)
         fclose(out);
     }
     check_lit_surfaces(full, tiles);
+    check_swallow();
     check_water(&assets, full, tiles);
+    check_water_input(&assets, full, tiles);
     check_damage(&assets, full, tiles);
     check_ecology(&assets, full, tiles);
     memset((void *)assets.scenes[0].mask, 255, SHOAL_WIDTH * SHOAL_HEIGHT / 8);

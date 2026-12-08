@@ -6,3 +6,8 @@ target_link_libraries(aquarium_test PRIVATE shoal_core)
 enable_testing()
 add_test(NAME aquarium COMMAND aquarium_test)
 set_tests_properties(aquarium PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+add_executable(feeding_render_test feeding_render.c)
+target_link_libraries(feeding_render_test PRIVATE shoal_core)
+add_test(NAME feeding_render COMMAND feeding_render_test)
+set_tests_properties(feeding_render PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")

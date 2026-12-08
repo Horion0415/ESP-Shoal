@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shoal_catalog.h"
 #include "shoal_ecology.h"
+#include "shoal_feeding.h"
 #include <math.h>
 #include <string.h>
 
@@ -53,6 +54,8 @@ static int species_for(int stock, unsigned index, unsigned population)
 
 void shoal_cycle_scene(Shoal *s)
 {
+    shoal_feeding_release(s);
+    s->ripple_age = 10;
     shoal_ecology_leave(s);
     s->scene = (s->scene + 1) % SHOAL_SCENES;
     shoal_ecology_enter(s);
@@ -61,6 +64,7 @@ void shoal_cycle_scene(Shoal *s)
 void shoal_cycle_stock(Shoal *s)
 {
     s->stock = (s->stock + 1) % SHOAL_STOCKS;
+    shoal_feeding_release(s);
     shoal_ecology_restock(s);
     unsigned base_count = (unsigned)s->config.school_size + 1;
     unsigned seen[SHOAL_SPECIES] = {0};
@@ -185,26 +189,7 @@ void shoal_feed(Shoal *s, int x, int y)
     }
 }
 
-static void eat(Shoal *world, ShoalFood *pellet)
-{
-    pellet->active = 0;
-    ++world->meals;
-    if (world->mode == 2 && world->challenge_left > 0 && world->challenge_meals < 8)
-        ++world->challenge_meals;
-}
-
-// Apparent length between the eleven baked yaw views follows the body ellipsoid.
-static float projected_width(float heading, float facing)
-{
-    static const float widths[] = {1.f, .9546f, .8225f, .6229f, .3926f, .2550f};
-    float side = fabsf(heading);
-    if (side > PI_F*.5f)
-        side = PI_F - side;
-    int angle = (int)(side*(10/PI_F) + .5f);
-    return sqrtf(.065f + .935f*facing*facing) / widths[angle];
-}
-
-static void move_fish(Shoal *s, unsigned i, float dt)
+static void move_fish(Shoal *s, unsigned i, float dt, bool has_food)
 {
     ShoalFish *f = &s->fish[i];
     double t = s->time;
@@ -233,33 +218,7 @@ static void move_fish(Shoal *s, unsigned i, float dt)
         speed *= .94f + .17f * sinf(.95f * t + 7 * f->temperament);
 
     speed *= shoal_species[f->species].cruise_factor;
-    float best = bottom ? 205.f * 205.f : 420.f * 420.f;
-    int food_index = -1;
-    for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
-        const ShoalFood *p = &s->food[j];
-        if (!p->active || (bottom && p->y < 405))
-            continue;
-        float ax = p->x - f->x, ay = p->y - f->y, az = p->z - f->z;
-        float d = ax * ax + ay * ay + az * az;
-        if (d < best) {
-            best = d;
-            food_index = j;
-        }
-    }
-    if (food_index >= 0) {
-        ShoalFood *p = &s->food[food_index];
-        dx = p->x - f->x;
-        dy = p->y - f->y;
-        dz = p->z - f->z;
-        speed = best > 3200 ? speed * 1.85f : speed * .85f;
-        // Eat at the mouth; the turn limit prevents a fish from snapping to a pellet.
-        float mouth = f->size * 38;
-        float mx = dx - mouth * cosf(f->heading), mz = dz - mouth * sinf(f->heading);
-        if (mx * mx + mz * mz + dy * dy < 24 * 24 || best < 13 * 13) {
-            eat(s, p);
-            shoal_ecology_feed(s, i);
-        }
-    }
+    bool feeding = shoal_feeding_approach(s, i, dt, has_food, &dx, &dy, &dz, &speed);
     float inv = 1 / fmaxf(1, sqrtf(dx * dx + dy * dy + dz * dz));
     dx *= inv;
     dy *= inv;
@@ -279,7 +238,7 @@ static void move_fish(Shoal *s, unsigned i, float dt)
                 dx += 1.65f * ax * force;
                 dy += 1.7f * ay * force;
                 dz += 1.4f * az * force;
-            } else if (d2 < 165 * 165 && food_index < 0) {
+            } else if (d2 < 165 * 165 && !feeding) {
                 dx += .10f * cosf(n->heading);
                 dz += .10f * sinf(n->heading);
             }
@@ -297,7 +256,7 @@ static void move_fish(Shoal *s, unsigned i, float dt)
     if (!courting && s->scene == 2 && f->x > 125 && f->x < 505 && f->y > 252 && fabsf(f->z) < 35)
         dz += .8f;
     if (bottom && s->ecology.sifts && s->ecology.sand_fish == i &&
-        s->ecology.sand_age < .8f && food_index < 0) {
+        s->ecology.sand_age < .8f && !feeding) {
         float dip = sinf(s->ecology.sand_age * (PI_F / .8f));
         dy += .65f * dip;
         speed *= 1.f - .65f * dip;
@@ -327,7 +286,6 @@ static void move_fish(Shoal *s, unsigned i, float dt)
     f->speed += (speed - f->speed) * fminf(1, dt * 1.45f);
     f->phase = fmodf(f->phase + dt * (2.5f + f->speed * .17f), TAU_F);
     float facing = cosf(f->heading);
-    f->view_width = projected_width(f->heading, facing);
     float vx = facing * f->speed;
     f->x = limit(f->x + vx * dt, 42, 982);
     f->y = limit(f->y + f->lift * f->speed * dt, 38,
@@ -357,23 +315,7 @@ void shoal_step(Shoal *s, float dt)
         s->school_z = (random_unit(s) - .5f) * 205;
         s->next_school_goal = s->time + 7 + random_unit(s) * 6;
     }
-    const ShoalFood *lowest = NULL;
-    for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
-        ShoalFood *p = &s->food[j];
-        if (!p->active)
-            continue;
-        p->age += dt;
-        p->x += dt * (2.4f * sinf(p->age * 1.3f + j) + .8f);
-        p->y = fminf(shoal_substrate_height(s->scene, p->x, p->z), p->y + dt * (10.f + j % 4));
-        if (p->age > 40)
-            p->active = 0;
-        else if (shoal_life_graze(&s->life, (int)p->x, (int)(p->y + .12f * p->z)))
-            eat(s, p);
-        else if (!lowest || p->y > lowest->y)
-            lowest = p;
-    }
-    shoal_life_step(&s->life, dt, s->scene, lowest ? lowest->x : 0,
-                    lowest ? lowest->y + .12f * lowest->z : 0, lowest != NULL);
+    bool has_food = shoal_feeding_step(s, dt);
     for (unsigned i = 0; i < s->count; ++i)
-        move_fish(s, i, dt);
+        move_fish(s, i, dt, has_food);
 }

@@ -2,7 +2,7 @@
 
 Side views wrap the flank texture around a curved body. Axial views use six
 separate RGBA references with phase-dependent fin and tail motion. Requires
-Pillow and NumPy to build. The device reads SHL3 directly.
+Pillow and NumPy to build. The device reads SHL4 directly.
 """
 
 import struct
@@ -166,13 +166,31 @@ def views(source, girth):
             yield encode_pose(im, palette)
 
 
+def motion_row(frame):
+    """Track the alpha-weighted midline of nine cross-sections of a turn."""
+    _, top, w, h = frame[:4]
+    count = w * h
+    packed = np.frombuffer(frame, dtype=np.uint8, offset=4 + count)
+    alpha = np.stack((packed & 15, packed >> 4), axis=1).ravel()[:count].reshape(h, w)
+    # A small lateral neighborhood is stable across isolated fin rays and barbels.
+    centers = []
+    for u in np.linspace(0, w - 1, 9):
+        weights = np.maximum(0, 1 - np.abs(np.arange(w) - u) / 4)
+        profile = alpha @ weights
+        ys = top + np.arange(h)
+        mean = np.average(ys, weights=profile) if profile.sum() else top + h / 2
+        centers.append(round(2 * mean))
+    return bytes(centers)
+
+
 if __name__ == "__main__":
     tables, frames = [], []
     for species, girth in SPECIES:
         rendered = views(ROOT / (species + ".png"), girth)
         tables.append(next(rendered))
         frames.extend(rendered)
-    header = struct.pack("<4sBBBBB3x", b"SHL3", W, H, ANGLES, PHASES, len(SPECIES))
+    frames = [frame[:4] + motion_row(frame) + frame[4:] for frame in frames]
+    header = struct.pack("<4sBBBBBB2x", b"SHL4", W, H, ANGLES, PHASES, len(SPECIES), 9)
     offset = len(header) + len(tables) * 512 + (len(frames) + 1) * 4
     offsets = [offset]
     for frame in frames:

@@ -63,27 +63,53 @@ static int wave(unsigned t)
     return sine[t & 255];
 }
 
-static int leaf_frame(unsigned p)
+// A damped disturbance reaches nearby leaves and illuminated surfaces at different times.
+static int ripple_at(const Shoal *s, int x, int y)
+{
+    if (s->ripple_age >= 2.4f) return 0;
+    int dx = (int)s->ripple_x - x, dy = (int)s->ripple_y - y;
+    dx = imax(dx, -dx);
+    dy = imax(dy, -dy);
+    int distance = imax(dx, dy) + 3 * imin(dx, dy) / 8;
+    if (distance >= 320) return 0;
+    int t = (int)(s->ripple_age * 30) - distance / 8;
+    if (t <= 0 || t >= 32) return 0;
+    return wave((unsigned)t * 13) * (32 - t) * (320 - distance) / (32 * 320);
+}
+
+static int leaf_frame(const Shoal *s, unsigned i, unsigned p)
 {
     // A slow current bends the midrib; the short harmonic perturbs the tip.
     int bend = 5 * wave(3 * p) + wave(5 * p + 57);
-    return 6 + (bend + (bend < 0 ? -63 : 63)) / 127;
+    if (s->ripple_age < 2.4f) {
+        const LeafPose *blade = &leaf_poses[s->scene][i][12];
+        bend += 3 * ripple_at(s, blade->x + blade->w/2, blade->y + blade->h/2);
+    }
+    return imax(0, imin(12, 6 + (bend + (bend < 0 ? -63 : 63)) / 127));
 }
 
-static LightLevels light_levels(unsigned p, unsigned scene, unsigned i)
+static LightLevels light_levels(const Shoal *s, unsigned p, unsigned i)
 {
+    unsigned scene = (unsigned)s->scene;
     int strength = scene == 1 ? 16 : scene == 0 ? 12 : 10;
     if (i == 5 && scene != 1) strength -= 2;
     LightLevels l;
     l.a = (3 * wave(2 * p + 17) + wave(3 * p + 81)) * strength / 508;
     l.b = (3 * wave(2 * p - 61) + wave(3 * p + 31)) * strength / 508;
     l.c = (3 * wave(2 * p - 124) + wave(3 * p - 35)) * strength / 508;
+    if (s->ripple_age < 2.4f) {
+        const LightMap *m = &material_lights[scene][i - 3];
+        int y = m->y + m->h/2;
+        l.a += ripple_at(s, m->x, y) / 8;
+        l.b += ripple_at(s, m->x + m->w/2, y) / 8;
+        l.c += ripple_at(s, m->x + m->w, y) / 8;
+    }
     return l;
 }
 
 static uint32_t light_key(LightLevels l)
 {
-    return (unsigned)(l.a + 16) | ((unsigned)(l.b + 16) << 6) | ((unsigned)(l.c + 16) << 12);
+    return (unsigned)(l.a + 32) | ((unsigned)(l.b + 32) << 6) | ((unsigned)(l.c + 32) << 12);
 }
 
 void shoal_water_footprints(const Shoal *s, ShoalFootprint out[SHOAL_WATER_PATCHES])
@@ -92,13 +118,13 @@ void shoal_water_footprints(const Shoal *s, ShoalFootprint out[SHOAL_WATER_PATCH
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
         unsigned p = phase(tick, i, (unsigned)s->scene);
         if (i < 3) {
-            int frame = leaf_frame(p);
+            int frame = leaf_frame(s, i, p);
             const LeafPose *leaf = &leaf_poses[s->scene][i][frame];
             out[i] = (ShoalFootprint){leaf->x, leaf->y, leaf->w, leaf->h, (unsigned)frame};
         } else {
             const LightMap *m = &material_lights[s->scene][i-3];
             out[i] = (ShoalFootprint){m->x, m->y, m->w, m->h,
-                                      light_key(light_levels(p, (unsigned)s->scene, i))};
+                                      light_key(light_levels(s, p, i))};
         }
     }
 }
@@ -155,7 +181,9 @@ static void draw_light(const WaterClip *c, const uint16_t *src, const LightMap *
     int xstep = 131072 / m->w;
     for (int y = top; y < bottom; ++y) {
         int row = (y-m->y)/2;
-        int skew = wave((unsigned)row*3) / 8;
+        // Refraction varies across the surface as well as along the light band.
+        int skew = wave((unsigned)(row*3 + levels.b*3)) / 5
+                   + wave((unsigned)(row*7 - levels.c*2)) / 10;
         const uint8_t *map = m->map + m->rows[row];
         const uint8_t *end = m->map + m->rows[row+1];
         while (map < end) {
@@ -193,11 +221,11 @@ void shoal_water_draw(const Shoal *s, const ShoalBackdrop *bg, uint16_t *out,
     unsigned tick = water_tick(s);
     for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
         unsigned p = phase(tick, i, (unsigned)s->scene);
-        if (i < 3) draw_leaf(&clip, &leaf_poses[s->scene][i][leaf_frame(p)]);
+        if (i < 3) draw_leaf(&clip, &leaf_poses[s->scene][i][leaf_frame(s, i, p)]);
         else {
             const LightMap *m = &material_lights[s->scene][i-3];
             if (intersects(&clip, m->x, m->y, m->w, m->h))
-                draw_light(&clip, bg->pixels, m, light_levels(p, (unsigned)s->scene, i));
+                draw_light(&clip, bg->pixels, m, light_levels(s, p, i));
         }
     }
 }

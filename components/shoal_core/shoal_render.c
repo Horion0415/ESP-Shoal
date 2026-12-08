@@ -48,9 +48,12 @@ enum {
 
 bool shoal_atlas_valid(const uint8_t *p, size_t n)
 {
-    if (!p || n < ATLAS_DIRECTORY + (ATLAS_FRAMES + 1) * 4 || memcmp(p, "SHL3", 4) ||
-        p[4] != SHOAL_ATLAS_W || p[5] != SHOAL_ATLAS_H || p[6] != SHOAL_ANGLES ||
-        p[7] != SHOAL_PHASES || p[8] != SHOAL_SPECIES)
+    if (!p || n < ATLAS_DIRECTORY + (ATLAS_FRAMES + 1) * 4 || memcmp(p, "SHL", 3) ||
+        (p[3] != '3' && p[3] != '4') || p[4] != SHOAL_ATLAS_W || p[5] != SHOAL_ATLAS_H ||
+        p[6] != SHOAL_ANGLES || p[7] != SHOAL_PHASES || p[8] != SHOAL_SPECIES)
+        return false;
+    int centers = p[3] == '4' ? 9 : 0;
+    if (p[9] != centers || p[10] || p[11])
         return false;
     const uint8_t *dir = p + ATLAS_DIRECTORY;
     if (le32(dir) != ATLAS_DIRECTORY + (ATLAS_FRAMES + 1) * 4)
@@ -61,51 +64,159 @@ bool shoal_atlas_valid(const uint8_t *p, size_t n)
             return false;
         const uint8_t *r = p + offset;
         if (!r[2] || !r[3] || r[0] + r[2] > SHOAL_ATLAS_W || r[1] + r[3] > SHOAL_ATLAS_H ||
-            end != offset + 4 + (3u * r[2] * r[3] + 1) / 2)
+            end != offset + 4 + centers + (3u * r[2] * r[3] + 1) / 2)
             return false;
+        for (int k = 0; k < centers; ++k) {
+            if (r[4 + k] < 2 * r[1] || r[4 + k] >= 2 * (r[1] + r[3]))
+                return false;
+        }
     }
     return le32(dir + 4 * ATLAS_FRAMES) == n;
 }
 
+static const uint8_t *atlas_frame(const uint8_t *atlas, int index)
+{
+    return atlas + le32(atlas + ATLAS_DIRECTORY + 4 * index);
+}
+
+// The flank packer projects these caudal offsets against the yaw, in eighth pixels.
+static const int8_t caudal_wave[SHOAL_PHASES][9] = {
+    {0, -26, -34, -28, -16, -5, 0, 1, 0},  {46, 13, -11, -21, -18, -11, -3, 0, 0},
+    {66, 44, 19, -1, -10, -10, -5, -1, 0}, {46, 50, 37, 19, 4, -4, -4, -2, 0},
+    {0, 26, 34, 28, 16, 5, 0, -1, 0},      {-46, -13, 11, 21, 18, 11, 3, 0, 0},
+    {-66, -44, -19, 1, 10, 10, 5, 1, 0},   {-46, -50, -37, -19, -4, 4, 4, 2, 0},
+};
+
 typedef struct {
     const uint8_t *sprite;
-    int sx, sy, tilt, u_step, v_step, index;
+    int sx, sy, tilt, u_step, v_step, angle, gape, tail_shift;
+    int8_t bend[9], sweep[9];
+    unsigned signature;
     bool flipped;
     ShoalRect rect;
 } FishProjection;
 
+static int mix64(int first, int second, int fraction)
+{
+    return first * 64 + (second - first) * fraction;
+}
+
 static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets, const Clip *clip)
 {
     float scale = f->size * (1.f + f->z * .0015f);
-    int w = (int)(SHOAL_ATLAS_W * scale * (f->view_width > 0 ? f->view_width : 1));
-    int h = (int)(SHOAL_ATLAS_H * scale);
-    int sx = (int)f->x - w / 2, sy = (int)(f->y + f->z * .12f) - h / 2;
-    int tilt = (int)(f->lift * 12);
-    if (clip && (sx >= clip->r || sx + w <= clip->x || sy - abs(tilt) >= clip->b ||
-                 sy + h + abs(tilt) <= clip->y))
+    int cx = (int)f->x, cy = (int)(f->y + f->z * .12f), tilt = (int)(f->lift * 12);
+    if (clip && (cx + 66 * scale < clip->x || cx - 66 * scale >= clip->r ||
+                 cy + 41 * scale + abs(tilt) < clip->y || cy - 41 * scale - abs(tilt) >= clip->b))
         return (FishProjection){0};
-    // Heading is normalized to [-pi, pi]. Fold the rear half-turn into the baked views.
+
     bool flipped = fabsf(f->heading) > PI_F * .5f;
     float yaw = flipped ? copysignf(PI_F, f->heading) - f->heading : f->heading;
-    float view = (yaw / PI_F + .5f) * (SHOAL_ANGLES - 1);
-    int angle = (int)limit(floorf(view + .5f), 0, SHOAL_ANGLES - 1);
-    int phase = (int)(f->phase * (SHOAL_PHASES / TAU_F)) % SHOAL_PHASES;
-    int index = (f->species * SHOAL_ANGLES + angle) * SHOAL_PHASES + phase;
-    const uint8_t *sprite = assets->atlas + le32(assets->atlas + ATLAS_DIRECTORY + 4 * index);
-    int tile_x = sprite[0], tile_y = sprite[1], tile_w = sprite[2], tile_h = sprite[3];
-    int32_t u_step = (SHOAL_ATLAS_W << 12) / w, v_step = (SHOAL_ATLAS_H << 12) / h;
-    // Project only the baked crop; end-on poses occupy a small part of the atlas cell.
+    float view = limit((yaw / PI_F + .5f) * (SHOAL_ANGLES - 1), 0, SHOAL_ANGLES - 1);
+    float beat = f->phase * (SHOAL_PHASES / TAU_F);
+    int angle = (int)(view + .5f), closest_beat = (int)(beat + .5f);
+    int phase = closest_beat % SHOAL_PHASES;
+    int near_angle = angle + (view >= angle ? 1 : -1);
+    if (near_angle < 0 || near_angle >= SHOAL_ANGLES)
+        near_angle = angle;
+    int near_phase = (closest_beat + (beat >= closest_beat ? 1 : -1) + SHOAL_PHASES) % SHOAL_PHASES;
+    int av = (int)(fabsf(view - angle) * 64.f + .5f);
+    int ap = (int)(fabsf(beat - closest_beat) * 64.f + .5f);
+    int base = f->species * SHOAL_ANGLES * SHOAL_PHASES;
+    int index = base + angle * SHOAL_PHASES + phase;
+    const uint8_t *a = atlas_frame(assets->atlas, index);
+    const uint8_t *b = atlas_frame(assets->atlas, base + near_angle * SHOAL_PHASES + phase);
+    const uint8_t *c = atlas_frame(assets->atlas, base + angle * SHOAL_PHASES + near_phase);
+    const uint8_t *d = atlas_frame(assets->atlas, base + near_angle * SHOAL_PHASES + near_phase);
+    // Size follows the angle of the trunk. A beating fin must not resize the entire fish.
+    const uint8_t *trunk = atlas_frame(assets->atlas, base + angle * SHOAL_PHASES);
+    const uint8_t *turned = atlas_frame(assets->atlas, base + near_angle * SHOAL_PHASES);
+    float width = mix64(trunk[2], turned[2], av) / 64.f;
+    float height = mix64(trunk[3], turned[3], av) / 64.f;
+    int w = (int)(SHOAL_ATLAS_W * scale * width / trunk[2] + .5f);
+    int h = (int)(SHOAL_ATLAS_H * scale * height / trunk[3] + .5f);
+    if (w < 1 || h < 1)
+        return (FishProjection){0};
+    float target_x = mix64(2 * trunk[0] + trunk[2], 2 * turned[0] + turned[2], av) / 64.f;
+    float correction = (target_x - SHOAL_ATLAS_W) * scale * .5f -
+                       (2 * trunk[0] + trunk[2] - SHOAL_ATLAS_W) * w / (2.f * SHOAL_ATLAS_W);
+    int sx = cx - w / 2 + (int)roundf(flipped ? -correction : correction);
+    int center_y = 2 * trunk[1] + trunk[3];
+    float target_y = mix64(center_y, 2 * turned[1] + turned[3], av) / 64.f;
+    float dy = (target_y - SHOAL_ATLAS_H) * scale * .5f -
+               (center_y - SHOAL_ATLAS_H) * h / (2.f * SHOAL_ATLAS_H);
+    int sy = cy - h / 2 + (int)roundf(dy);
+
+    int gape = angle >= SHOAL_FIRST_LIP_VIEW ? (int)(limit(f->gape, 0, 1) * 8.f + .5f) : 0;
+    FishProjection p = {.sprite = a,
+                        .tilt = tilt,
+                        .sx = sx,
+                        .sy = sy,
+                        .angle = angle,
+                        .gape = gape,
+                        .flipped = flipped,
+                        .u_step = (SHOAL_ATLAS_W << 12) / w,
+                        .v_step = (SHOAL_ATLAS_H << 12) / h};
+    p.signature =
+        (((unsigned)index * 2u + flipped) * 65u + (view >= angle ? 32 + av : 32 - av)) * 65u;
+    p.signature = (p.signature + (beat >= closest_beat ? 32 + ap : 32 - ap)) * 9u + gape;
+    int low = 0, high = 0;
+    if (assets->atlas[3] == '4') {
+        int y_scale = (int)(trunk[3] * 256 / height + .5f);
+        int center_target = (int)(target_y + .5f);
+        for (int i = 0; i < 9; ++i) {
+            int current = mix64(a[4 + i], b[4 + i], av);
+            int next = mix64(c[4 + i], d[4 + i], av);
+            // In a flank view the stroke travels down the tail. The gill cover stays still.
+            int tail = angle <= 1 || angle >= 9 ? abs(i - 4) : 4 - i;
+            int local = tail > 0 ? ap * tail / 4 : 0;
+            int center = (mix64(current, next, local) + 2048) >> 12;
+            int half = center_y + (center - center_target) * y_scale / 256 - a[4 + i];
+            p.bend[i] = half < -10 ? -10 : half > 10 ? 10 : half;
+            if (p.bend[i] < low)
+                low = p.bend[i];
+            if (p.bend[i] > high)
+                high = p.bend[i];
+        }
+        if (angle >= 3 && angle <= 7) {
+            static const int projected[5] = {38, 20, 0, -20, -38}; // -sin(yaw) in Q6.
+            for (int i = 0; i < 9; ++i) {
+                int delta = caudal_wave[near_phase][i] - caudal_wave[phase][i];
+                p.sweep[i] = (int8_t)(delta * projected[angle - 3] * ap / 4096);
+            }
+            p.tail_shift = p.sweep[0] * 512;
+        } else if (angle == 2 || angle == 8) {
+            int movement = (int)c[0] - a[0];
+            if (movement < -8)
+                movement = -8;
+            if (movement > 8)
+                movement = 8;
+            p.tail_shift = movement * ap * 64; // Q12 texture pixels.
+        }
+    }
+    int tile_x = p.sprite[0], tile_y = p.sprite[1], tile_w = p.sprite[2], tile_h = p.sprite[3];
     int u0 = flipped ? SHOAL_ATLAS_W - tile_x - tile_w : tile_x;
-    int left = sx + ((u0 << 12) + u_step - 1) / u_step;
-    int right = sx + (((u0 + tile_w) << 12) + u_step - 1) / u_step;
-    int start = sy + ((tile_y << 12) + v_step - 1) / v_step - abs(tilt);
-    int end = sy + (((tile_y + tile_h) << 12) + v_step - 1) / v_step + abs(tilt);
+    int left = sx + ((u0 << 12) + p.u_step - 1) / p.u_step;
+    int right = sx + (((u0 + tile_w) << 12) + p.u_step - 1) / p.u_step;
+    int start = sy + ((tile_y << 12) + low * 2048 + p.v_step - 1) / p.v_step - abs(tilt);
+    int end = sy + (((tile_y + tile_h) << 12) + high * 2048 + p.v_step - 1) / p.v_step + abs(tilt);
+    if (gape) {
+        ShoalLip lip = shoal_lips[f->species][angle - SHOAL_FIRST_LIP_VIEW];
+        int extension = lip.y + 13 - (tile_y + tile_h);
+        if (extension > 0) {
+            if (extension > 4)
+                extension = 4;
+            end += (extension * 4096 + p.v_step - 1) / p.v_step;
+        }
+    }
+    int extra = p.tail_shift < 0 ? (-p.tail_shift + p.u_step - 1) / p.u_step : 0;
+    if (flipped)
+        right += extra;
+    else
+        left -= extra;
     if (right > sx + w)
         right = sx + w;
-
-    return (FishProjection){.sprite = sprite, .sx = sx, .sy = sy, .tilt = tilt,
-                            .u_step = u_step, .v_step = v_step, .flipped = flipped,
-                            .index = index, .rect = {left, start, right - left, end - start}};
+    p.rect = (ShoalRect){left, start, right - left, end - start};
+    return p;
 }
 
 // The bronze cory's pale morph reuses its body geometry and underlying shading.
@@ -115,6 +226,35 @@ static const uint16_t albino_shades[32] = {
     0xcd12, 0xd553, 0xd573, 0xddb4, 0xddd4, 0xe5f5, 0xe615, 0xe656,
     0xee77, 0xeeb7, 0xf6d8, 0xf6f8, 0xf719, 0xff5a, 0xff7a, 0xff9b,
 };
+
+typedef struct {
+    int seam, drop;
+} JawColumn;
+
+static JawColumn jaw_column(int species, int angle, int gape, int u)
+{
+    ShoalLip lip = shoal_lips[species][angle - SHOAL_FIRST_LIP_VIEW];
+    bool near_front = angle >= 9;
+    bool cory = species == 1 || species == 5;
+    int radius = cory || near_front ? 4 : 3;
+    int dx = u - (lip.x - (near_front ? 0 : 1));
+    if (abs(dx) >= radius)
+        return (JawColumn){0};
+    int profile = radius * radius - dx * dx;
+    int depth = (cory ? 4 : 3) - (angle == 3 ? 2 : angle == 4 ? 1 : 0);
+    int drop = (profile * depth * gape + radius * radius * 4) / (radius * radius * 8);
+    // The commissures stay attached. The lower lip swings down below the closed mouth.
+    int seam = lip.y + (near_front ? 0 : 1 - (dx + radius) / (2 * radius));
+    return (JawColumn){seam, drop};
+}
+
+static inline int sample_curve(const int8_t samples[9], int section)
+{
+    int k = section >> 8;
+    if (k > 7)
+        k = 7;
+    return samples[k] * 256 + (samples[k + 1] - samples[k]) * (section - k * 256);
+}
 
 static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, int scene)
 {
@@ -132,20 +272,55 @@ static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, in
     int end = pose.rect.y + pose.rect.h < c->b ? pose.rect.y + pose.rect.h : c->b;
     if (left >= right || start >= end)
         return;
-    const uint8_t *indices = sprite + 4;
+    const uint8_t *indices = sprite + 4 + assets->atlas[9];
     const uint8_t *opacity = indices + tile_w * tile_h;
     // Traverse PSRAM and texture rows together; keep the projection in bounded scratch.
     enum { STRIP = 96 };
+    int section_step = (8 << 8) / (tile_w > 1 ? tile_w - 1 : 1);
+    int tail_step = pose.tail_shift && (pose.angle == 2 || pose.angle == 8) ? 8192 / tile_w : 0;
     for (int base = left; base < right; base += STRIP) {
         int length = right - base < STRIP ? right - base : STRIP;
         int8_t source_x[STRIP];
         int32_t v_offset[STRIP];
+        int8_t seam[STRIP], drop[STRIP];
+        bool has_jaw = false;
         for (int j = 0; j < length; ++j) {
-            int u = ((base + j - sx) * u_step) >> 12;
+            int fixed = (base + j - sx) * u_step;
             if (pose.flipped)
-                u = SHOAL_ATLAS_W - 1 - u;
-            source_x[j] = (int8_t)(u - tile_x);
-            v_offset[j] = -(tilt * (u - SHOAL_ATLAS_W / 2) / (SHOAL_ATLAS_W / 2)) * v_step;
+                fixed = (SHOAL_ATLAS_W << 12) - 1 - fixed;
+            int relative = fixed - (tile_x << 12);
+            if (pose.tail_shift && pose.angle >= 3 && pose.angle <= 7) {
+                int section = (relative >> 12) * section_step;
+                if (section < 0)
+                    section = 0;
+                if (section > 2048)
+                    section = 2048;
+                relative -= sample_curve(pose.sweep, section) * 2;
+            } else if (pose.tail_shift && relative < tile_w * 2048) {
+                int t = 256 - (((relative >> 3) * tail_step) >> 13);
+                if (t > 256)
+                    t = 256;
+                relative -= (pose.tail_shift * t / 256) * t / 256;
+            }
+            int local_u = relative >> 12;
+            if ((unsigned)local_u >= (unsigned)tile_w) {
+                source_x[j] = 0;
+                v_offset[j] = SHOAL_ATLAS_H << 15;
+                drop[j] = 0;
+                continue;
+            }
+            int u = tile_x + local_u;
+            source_x[j] = (int8_t)local_u;
+            int section = source_x[j] * section_step;
+            int midline = sample_curve(pose.bend, section);
+            v_offset[j] =
+                -(tilt * (u - SHOAL_ATLAS_W / 2) / (SHOAL_ATLAS_W / 2)) * v_step - midline * 8;
+            if (pose.gape) {
+                JawColumn jcol = jaw_column(f->species, pose.angle, pose.gape, u);
+                drop[j] = (int8_t)jcol.drop;
+                seam[j] = (int8_t)(jcol.seam - tile_y);
+                has_jaw |= jcol.drop != 0;
+            }
         }
         for (int py = start; py < end; ++py) {
             uint16_t *dst = c->out + (py - c->y) * c->stride + base - c->x;
@@ -153,6 +328,17 @@ static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, in
             int source_y = (py - sy) * v_step;
             for (int j = 0; j < length; ++j) {
                 int u = source_x[j], v = ((source_y + v_offset[j]) >> 12) - tile_y;
+                int cavity = 0;
+                if (has_jaw && drop[j]) {
+                    int gap = drop[j], below = v - seam[j];
+                    if ((unsigned)below < (unsigned)gap) {
+                        // Sample the lip once, then shade the exposed buccal cavity.
+                        v = seam[j];
+                        cavity = below * 2 + 1 < gap ? 1 : 2;
+                    } else if (below >= gap && below < gap * 3) {
+                        v -= gap - (below - gap) / 2;
+                    }
+                }
                 if ((unsigned)v >= (unsigned)tile_h)
                     continue;
                 int n = v * tile_w + u;
@@ -165,9 +351,11 @@ static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, in
                 const uint8_t *rgb = palette + 2 * indices[n];
                 unsigned color = rgb[0] | (unsigned)rgb[1] << 8;
                 if (f->albino) {
-                    unsigned light = 2*(color >> 11) + 2*((color >> 5) & 63) + (color & 31);
+                    unsigned light = 2 * (color >> 11) + 2 * ((color >> 5) & 63) + (color & 31);
                     color = albino_shades[light / 7];
                 }
+                if (cavity)
+                    color = blend(color, cavity == 1 ? 0x2882 : 0x59c6, cavity == 1 ? 4 : 7);
                 if (scene == 2) {
                     unsigned green = (color >> 5) & 63, blue = color & 31;
                     color = (color & 0xf800) | ((green * 14 / 16) << 5) | (blue * 11 / 16);
@@ -361,7 +549,7 @@ void shoal_frame_footprints(const Shoal *s, const ShoalAssets *a, ShoalFootprint
         FishProjection p = project_fish(f, a, NULL);
         // Position/scale can change within a cropped box, and crossing depth can swap order.
         // Fish are redrawn each simulation step to preserve those intersections.
-        out[i] = (ShoalFootprint){p.rect.x, p.rect.y, p.rect.w, p.rect.h, (unsigned)(2 * p.index + p.flipped)};
+        out[i] = (ShoalFootprint){p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.signature};
     }
     shoal_fauna_footprints(&s->fauna, s->scene, out + SHOAL_FAUNA_SLOT);
     shoal_ecology_footprints(s, out + SHOAL_ECO_SLOT);

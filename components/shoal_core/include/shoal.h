@@ -27,7 +27,8 @@ typedef struct {
 extern const ShoalConfig shoal_default_config;
 typedef struct {
     float x, y, z, heading, lift, speed, phase, size, temperament;
-    float turn_rate, view_width;
+    float turn_rate;
+    float gape, swallow_left; // Jaw opening (0..1) and recovery time in seconds.
     bool female, albino;
     double next_goal;
     float goal_x, goal_y, goal_z;
@@ -35,7 +36,8 @@ typedef struct {
 } ShoalFish;
 typedef struct {
     float x, y, z, age;
-    int active;
+    bool active;
+    uint8_t eater; // One-based fish index while the pellet is drawn into its mouth.
 } ShoalFood;
 enum { SHOAL_RECRUITS = 4, SHOAL_FRY_COUNT = 2, SHOAL_ECO_OBJECTS = 3 };
 typedef enum {
