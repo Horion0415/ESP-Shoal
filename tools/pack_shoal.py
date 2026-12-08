@@ -279,6 +279,11 @@ def pack_shan_cinemagraph(video_path: Path, patch_boxes, n_frames=14, fps_hz=8):
     Returns (frame0_rgb_pil, shan_bytes).
     """
     import subprocess, tempfile
+    if not (2 <= n_frames <= 64 and 1 <= fps_hz <= 60 and 1 <= len(patch_boxes) <= 4):
+        raise ValueError("SHAN requires 2–64 frames, 1–60 Hz, and 1–4 patches")
+    for x, y, w, h in patch_boxes:
+        if min(x, y) < 0 or min(w, h) < 1 or x+w > W_PLATE or y+h > H_PLATE:
+            raise ValueError(f"SHAN patch outside the plate: {(x, y, w, h)}")
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         # Extract n_frames + 3 frames over the 5s loop so we can smoothly blend the loop tail into frame 0!
@@ -286,13 +291,14 @@ def pack_shan_cinemagraph(video_path: Path, patch_boxes, n_frames=14, fps_hz=8):
         subprocess.run(
             ["ffmpeg", "-y", "-i", str(video_path), "-vf",
              f"fps={extract_fps:.3f},scale={W_PLATE}:{H_PLATE}:flags=lanczos",
-             str(td_path / "f_%03d.png")],
+             "-frames:v", str(n_frames + 3), str(td_path / "f_%03d.png")],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         raw_files = sorted(td_path.glob("f_*.png"))
         raw_arrs = [np.asarray(Image.open(p).convert("RGB"), dtype=np.float32) for p in raw_files]
-        if len(raw_arrs) < n_frames:
-            n_frames = len(raw_arrs)
+        if len(raw_arrs) < 2:
+            raise ValueError(f"cinemagraph needs at least two decoded frames: {video_path}")
+        n_frames = min(n_frames, len(raw_arrs))
         frames = [raw_arrs[i].copy() for i in range(n_frames)]
         # Smooth 3-frame temporal loop cross-fade back into frame 0 -> 100% invisible seamless loop!
         for k in range(1, 4):
@@ -519,7 +525,9 @@ def main():
                         help="Only repack habitats & index (reuse existing .sh5 species files)")
     parser.add_argument("--diorama", action="store_true",
                         help="Pack custom wide 3-layer SHLY dioramas from assets/diorama/ if present")
-    parser.add_argument("--cinemagraph-dir", type=Path, default=None,
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument("--still", action="store_true", help="Replace existing video habitats with their editable still JPEGs")
+    media.add_argument("--cinemagraph-dir", type=Path, default=None,
                         help="Directory containing <id>_cinemagraph.mp4 seamless loops to pack into anim.shn")
     args = parser.parse_args()
 
@@ -549,6 +557,16 @@ def main():
         ],
     }
 
+    videos = {}
+    if args.cinemagraph_dir:
+        for ident in CINEMAGRAPH_PATCHES:
+            if args.diorama and all((DIORAMA / ident / name).is_file() for name in ("far.jpg", "mid.png", "fore.png")):
+                continue
+            filename = f"{'amber' if ident == 'blackwater' else ident}_cinemagraph.mp4"
+            videos[ident] = args.cinemagraph_dir / filename
+            if not videos[ident].is_file():
+                parser.error(f"missing cinemagraph source: {videos[ident]}")
+
     (OUT / "species").mkdir(parents=True, exist_ok=True)
     (OUT / "habitats").mkdir(parents=True, exist_ok=True)
 
@@ -576,9 +594,8 @@ def main():
             (hdir / "fore.lay").write_bytes(fore_blob)
 
             # Remove obsolete 600KB flat depth.bin (replaced by zero-overhead RLE mid.lay + fore.lay!)
-            old_depth = hdir / "depth.bin"
-            if old_depth.exists():
-                old_depth.unlink()
+            for stale in ("depth.bin", "anim.shn"):
+                (hdir / stale).unlink(missing_ok=True)
 
             # Compact 1-bit compatibility mask from center-cropped mid|fore alpha
             mid_a = np.asarray(mid.crop((48, 0, 48 + W_PLATE, H_PLATE)).getchannel("A"))
@@ -596,9 +613,24 @@ def main():
             continue
 
         anim_bytes = b""
-        vid_name = "amber_cinemagraph.mp4" if spec["id"] == "blackwater" else f"{spec['id']}_cinemagraph.mp4"
-        vid_path = (args.cinemagraph_dir / vid_name) if args.cinemagraph_dir else None
-        if vid_path and vid_path.is_file() and spec["id"] in CINEMAGRAPH_PATCHES:
+        vid_path = videos.get(spec["id"])
+        if not vid_path and not args.still and (hdir / "anim.shn").is_file():
+            # The stock video sources are distributed as SHAN plus their registered first-frame plate.
+            files = {"plate.rgb565": W_PLATE*H_PLATE*2, "mask.bin": W_PLATE*H_PLATE//8,
+                     "depth.bin": W_PLATE*H_PLATE}
+            for filename, expected_size in files.items():
+                piece = hdir / filename
+                if not piece.is_file() or piece.stat().st_size != expected_size:
+                    parser.error(f"missing or invalid video companion: {piece}")
+            (hdir / "habitat.bin").write_bytes(pack_habitat_bin(spec))
+            size = sum((hdir / f).stat().st_size for f in (*files, "anim.shn", "habitat.bin"))
+            total_bytes += size
+            manifest["habitats"].append({"id": spec["id"], "label": spec["label"], "dir": spec["dir"],
+                                         "marine": bool(spec["is_marine"]), "diorama_3d": False,
+                                         "cinemagraph": True})
+            print(f"Habitat {spec['id']}: preserved video, plate and occlusion maps")
+            continue
+        if vid_path:
             plate, anim_bytes = pack_shan_cinemagraph(
                 vid_path, CINEMAGRAPH_PATCHES[spec["id"]], n_frames=8, fps_hz=3
             )
