@@ -40,7 +40,24 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
     total_bytes = sum(p.stat().st_size for p in files)
     print(f"Syncing {len(files)} files ({total_bytes / 1048576:.2f} MiB) to {port} @ {fast_baud or baud}...")
 
-    with serial.Serial(port, baud, timeout=0.05) as ser:
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 0.05
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    with ser:
+        ser.reset_input_buffer()
+        # Drain any boot banner (including 1.5s SD pack load pause) until SHOAL_READY or quiet.
+        t_quiet = time.monotonic()
+        while time.monotonic() - t_quiet < 2.5:
+            line = ser.readline().decode("utf-8", errors="ignore").strip()
+            if line:
+                t_quiet = time.monotonic()
+                if "SHOAL_READY" in line:
+                    time.sleep(0.15)
+                    break
         ser.reset_input_buffer()
         if fast_baud and fast_baud != baud:
             ser.write(f"\nbaud {fast_baud}\n".encode("ascii"))

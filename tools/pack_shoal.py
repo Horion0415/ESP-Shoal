@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Compile unified ESP-Shoal v2 SD-card & Studio resource packs (SHP2 / SHH2 / SHL5).
+"""Compile unified ESP-Shoal v3 3D-Glass-Aquarium SD-card & Studio packs (SHP2 / SHH2 / SHLY / SHL5).
 
 Outputs into assets/v2/ (ready to copy directly to /sdcard/shoal/ on P4/S31 or run in Studio):
   pack.bin, pack.json
-  habitats/<id>/{plate.rgb565, depth.bin, mask.bin, habitat.bin}
-  species/<id>.sh5  (all 14 freshwater & marine species!)
+  habitats/<id>/{plate.rgb565, mid.lay, fore.lay, mask.bin, habitat.bin}
+  species/<id>.sh5  (all 18 freshwater & marine species!)
 """
 
 from pathlib import Path
+import argparse
 import json
 import struct
 import numpy as np
@@ -18,8 +19,10 @@ from pack_fish import turn_references, axial_pose, encode_pose, motion_row
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
+DIORAMA = ASSETS / "diorama"
 OUT = ASSETS / "v2"
 W_PLATE, H_PLATE = 1024, 600
+W_WIDE = 1120
 ANGLES, PHASES = 11, 8
 
 # Behavioral flag bits matching components/shoal_core/include/shoal.h
@@ -84,7 +87,7 @@ HABITATS_CATALOG = [
     {
         "id": "wood", "label": "WOOD", "jpg": "habitat.jpg", "dir": "habitats/wood",
         "ambient": (228, 246, 214), "fog": (24, 78, 56), "fog_strength": 135,
-        "caustic_power": 150, "sun_power": 145, "sun_dx": 12,
+        "caustic_power": 155, "sun_power": 148, "sun_dx": 12,
         "caustic_top": 460, "caustic_bot": 598, "current_vx": 10, "is_marine": 0,
         "diffuser": (92, 532),
         "substrate_y": [494, 502, 509, 515, 520, 514, 508, 503, 498],
@@ -102,7 +105,7 @@ HABITATS_CATALOG = [
     {
         "id": "blackwater", "label": "AMBER", "jpg": "blackwater.jpg", "dir": "habitats/blackwater",
         "ambient": (244, 184, 114), "fog": (64, 42, 16), "fog_strength": 185,
-        "caustic_power": 110, "sun_power": 135, "sun_dx": -6,
+        "caustic_power": 115, "sun_power": 138, "sun_dx": -6,
         "caustic_top": 385, "caustic_bot": 596, "current_vx": 6, "is_marine": 0,
         "diffuser": (128, 540),
         "substrate_y": [495, 505, 514, 510, 507, 513, 519, 510, 501],
@@ -110,7 +113,7 @@ HABITATS_CATALOG = [
     },
     {
         "id": "reef", "label": "REEF", "jpg": "reef.jpg", "dir": "habitats/reef",
-        "ambient": (210, 242, 255), "fog": (16, 98, 146), "fog_strength": 148,
+        "ambient": (212, 242, 255), "fog": (16, 98, 146), "fog_strength": 148,
         "caustic_power": 225, "sun_power": 190, "sun_dx": 10,
         "caustic_top": 260, "caustic_bot": 598, "current_vx": 12, "is_marine": 1,
         "diffuser": (920, 515),
@@ -118,6 +121,75 @@ HABITATS_CATALOG = [
         "default_stock": 11, "fauna_flags": 0xF0,
     },
 ]
+
+
+def pack_rgb565_any(im: Image.Image) -> bytes:
+    arr = np.asarray(im.convert("RGB"), dtype=np.uint16)
+    rgb565 = ((arr[:, :, 0] >> 3) << 11) | ((arr[:, :, 1] >> 2) << 5) | (arr[:, :, 2] >> 3)
+    return rgb565.astype("<u2").tobytes()
+
+
+def pack_shly_layer(im: Image.Image, z_plane: int) -> bytes:
+    """Compile an RGBA diorama plane into ultra-fast SHLY RLE format.
+
+    Opaque runs store contiguous little-endian RGB565 for direct memcpy() into the scanline;
+    soft anti-aliased edge runs store RGB565 + packed 4-bit alpha (1..14) for silky edges.
+    """
+    rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
+    h, w, _ = rgba.shape
+    r = rgba[:, :, 0].astype(np.uint16)
+    g = rgba[:, :, 1].astype(np.uint16)
+    b = rgba[:, :, 2].astype(np.uint16)
+    rgb565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+    # Quantize alpha to 0..15; anything >= 242 becomes pure opaque (15) to maximize memcpy runs
+    a4 = np.rint(rgba[:, :, 3].astype(np.float32) * (15.0 / 255.0)).astype(np.uint8)
+    a4[rgba[:, :, 3] >= 242] = 15
+    a4[rgba[:, :, 3] < 12] = 0
+
+    row_offsets = [0]
+    stream = bytearray()
+    opaque_px = 0
+    semi_px = 0
+
+    for y in range(h):
+        row_a = a4[y]
+        row_c = rgb565[y]
+        x = 0
+        while x < w:
+            if row_a[x] == 0:
+                x += 1
+                continue
+            if row_a[x] == 15:
+                x0 = x
+                while x < w and row_a[x] == 15:
+                    x += 1
+                cnt = x - x0
+                opaque_px += cnt
+                stream += struct.pack("<HH", x0, 0x8000 | cnt)
+                stream += row_c[x0:x].astype("<u2").tobytes()
+            else:
+                x0 = x
+                while x < w and 0 < row_a[x] < 15:
+                    x += 1
+                cnt = x - x0
+                semi_px += cnt
+                stream += struct.pack("<HH", x0, cnt)
+                stream += row_c[x0:x].astype("<u2").tobytes()
+                # Pack 4-bit alpha pairs: lo4 = even index, hi4 = odd index
+                sub_a = row_a[x0:x]
+                if cnt & 1:
+                    sub_a = np.append(sub_a, np.uint8(0))
+                packed = sub_a[0::2] | (sub_a[1::2] << 4)
+                stream += packed.tobytes()
+        row_offsets.append(len(stream))
+
+    header = struct.pack("<4sHHhHI", b"SHLY", w, h, z_plane, 0, len(stream))
+    offsets_bytes = struct.pack(f"<{len(row_offsets)}I", *row_offsets)
+    total = opaque_px + semi_px
+    op_pct = (100.0 * opaque_px / total) if total else 0.0
+    print(f"    SHLY z={z_plane:+4d}: {(len(header)+len(offsets_bytes)+len(stream))/1024:6.1f} KiB "
+          f"(cov={100.0*total/(w*h):4.1f}%, opaque_memcpy={op_pct:4.1f}%)")
+    return header + offsets_bytes + bytes(stream)
 
 
 def reef_occluder_and_depth(plate: Image.Image):
@@ -178,6 +250,103 @@ def build_soft_depth_from_mask(mask_1bit: Image.Image, near_polygons=None):
     return depth
 
 
+def encode_pose_smooth(im: Image.Image, palette: Image.Image) -> bytes:
+    """Encode fish pose with zero-halo Floyd-Steinberg dithering for silky smooth 3D scale luster!"""
+    rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
+    alpha = rgba[:, :, 3]
+    box = Image.fromarray((alpha > 12).astype(np.uint8)).getbbox()
+    left, top, right, bottom = box
+    sub = rgba[top:bottom, left:right].copy()
+    sub_a = sub[:, :, 3]
+    # Fill transparent pixels with mean body RGB before dithering so dark transparent pixels NEVER bleed onto fin edges!
+    vis = sub_a > 64
+    if np.any(vis):
+        mean_rgb = sub[vis, :3].mean(axis=0).astype(np.uint8)
+        sub[~(sub_a > 12), :3] = mean_rgb
+    rgb_im = Image.fromarray(sub[:, :, :3], "RGB")
+    indices = np.asarray(rgb_im.quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG), dtype=np.uint8)
+    opacity = (sub_a.astype(np.uint16) * 15 + 127) // 255
+    a_flat = opacity.astype(np.uint8).ravel()
+    if len(a_flat) % 2:
+        a_flat = np.pad(a_flat, (0, 1))
+    packed_alpha = a_flat[::2] | (a_flat[1::2] << 4)
+    return bytes([left, top, right - left, bottom - top]) + indices.tobytes() + packed_alpha.tobytes()
+
+
+def pack_shan_cinemagraph(video_path: Path, patch_boxes, n_frames=14, fps_hz=8):
+    """Extract seamless looping real-video cinemagraph patches into compact SHAN binary format.
+
+    Returns (frame0_rgb_pil, shan_bytes).
+    """
+    import subprocess, tempfile
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        # Extract n_frames + 3 frames over the 5s loop so we can smoothly blend the loop tail into frame 0!
+        extract_fps = (n_frames + 3) / 4.8
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(video_path), "-vf",
+             f"fps={extract_fps:.3f},scale={W_PLATE}:{H_PLATE}:flags=lanczos",
+             str(td_path / "f_%03d.png")],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        raw_files = sorted(td_path.glob("f_*.png"))
+        raw_arrs = [np.asarray(Image.open(p).convert("RGB"), dtype=np.float32) for p in raw_files]
+        if len(raw_arrs) < n_frames:
+            n_frames = len(raw_arrs)
+        frames = [raw_arrs[i].copy() for i in range(n_frames)]
+        # Smooth 3-frame temporal loop cross-fade back into frame 0 -> 100% invisible seamless loop!
+        for k in range(1, 4):
+            if n_frames - k > 2:
+                w = k / 4.0  # k=3 -> 0.75 of frame, k=2 -> 0.50, k=1 -> 0.25 of last -> 1.0 of frame 0!
+                frames[n_frames - k] = frames[n_frames - k] * w + frames[0] * (1.0 - w)
+
+        base_f0 = np.clip(frames[0], 0, 255).astype(np.uint8)
+        header_len = 16 + len(patch_boxes) * 20
+        cur_off = header_len
+        table = bytearray()
+        payload = bytearray()
+
+        for (px, py, pw, ph) in patch_boxes:
+            # Wide 20px cosine feather along interior boundaries (0px at outer edges or shared y=0..88 seam!)
+            fx = np.ones(pw, dtype=np.float32)
+            fy = np.ones(ph, dtype=np.float32)
+            fpx = min(20, pw // 4, ph // 4)
+            ramp = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, fpx, dtype=np.float32))
+            if px > 0: fx[:fpx] = np.minimum(fx[:fpx], ramp)
+            if px + pw < W_PLATE: fx[-fpx:] = np.minimum(fx[-fpx:], ramp[::-1])
+            if py > 0: fy[:fpx] = np.minimum(fy[:fpx], ramp)
+            if py + ph < H_PLATE: fy[-fpx:] = np.minimum(fy[-fpx:], ramp[::-1])
+            mask = (fy[:, None] * fx[None, :])[:, :, None]
+
+            base_patch = frames[0][py:py + ph, px:px + pw]
+            blended_patches = []
+            for fr in frames:
+                p_arr = fr[py:py + ph, px:px + pw] * mask + base_patch * (1.0 - mask)
+                blended_patches.append(np.clip(p_arr, 0, 255).astype(np.uint8))
+
+            # Build dedicated 256-color palette across ALL frames of this single patch!
+            sample_stack = np.vstack([bp[::2, ::2].reshape(-1, 3) for bp in blended_patches])
+            if len(sample_stack) > 65536:
+                sample_stack = sample_stack[::max(1, len(sample_stack) // 65536)]
+            pal_im = Image.fromarray(sample_stack.reshape(-1, 1, 3), "RGB").quantize(256)
+            pal_rgb = np.array(pal_im.getpalette()).reshape(-1, 3).astype(np.uint16)
+            pal_565 = ((pal_rgb[:, 0] >> 3) << 11) | ((pal_rgb[:, 1] >> 2) << 5) | (pal_rgb[:, 2] >> 3)
+            pal_bytes = np.pad(pal_565, (0, 256 - len(pal_565))).astype("<u2").tobytes()
+
+            pal_off = cur_off
+            payload += pal_bytes
+            cur_off += 512
+            data_off = cur_off
+            for bp in blended_patches:
+                q = np.asarray(Image.fromarray(bp, "RGB").quantize(palette=pal_im, dither=Image.Dither.FLOYDSTEINBERG), dtype=np.uint8)
+                payload += q.tobytes()
+                cur_off += pw * ph
+            table += struct.pack("<hhhhHHII", px, py, pw, ph, len(blended_patches), 0, pal_off, data_off)
+
+        hdr = struct.pack("<4sBBHII", b"SHAN", len(patch_boxes), fps_hz, 0, cur_off, 0)
+        return Image.fromarray(base_f0, "RGB"), bytes(hdr) + bytes(table) + bytes(payload)
+
+
 def pack_habitat_bin(spec):
     out = bytearray(178)
     out[0:4] = b"SHH2"
@@ -220,8 +389,15 @@ def render_species_shl5(spec):
 
     tex = np.array(raw.resize((width * 4, height * 2), Image.Resampling.LANCZOS))
     visible = tex[:, :, 3] > 60
-    samples = tex[visible][:, :3].reshape(-1, 1, 3)
-    palette = Image.fromarray(samples).quantize(256)
+    raw_samples = tex[visible][:, :3].astype(np.float32)
+    # Build palette from shaded + softly-lit tonal range so 3D shading NEVER posterizes into blocky bright spots!
+    s_dark = np.clip(raw_samples * 0.86, 0, 255)
+    s_lit = np.clip(raw_samples * 1.07 + 7.0, 0, 255)
+    combined_samples = np.vstack([raw_samples, s_dark, s_lit]).astype(np.uint8)
+    if len(combined_samples) > 48000:
+        step = max(1, len(combined_samples) // 48000)
+        combined_samples = combined_samples[::step]
+    palette = Image.fromarray(combined_samples.reshape(-1, 1, 3)).quantize(256)
     rgb = np.array(palette.getpalette()).reshape(-1, 3).astype(np.uint16)
     lut = (rgb[:, 0] >> 3) << 11 | (rgb[:, 1] >> 2) << 5 | (rgb[:, 2] >> 3)
     pal_bytes = np.pad(lut, (0, 256 - len(lut))).astype("<u2").tobytes()
@@ -244,7 +420,7 @@ def render_species_shl5(spec):
     for index, yaw in enumerate(yaws):
         for phase in np.arange(PHASES) * 2 * np.pi / PHASES:
             if index in refs:
-                raw_frame = encode_pose(axial_pose(*refs[index], phase), palette)
+                raw_frame = encode_pose_smooth(axial_pose(*refs[index], phase), palette)
             else:
                 canvas = np.zeros((th * 2, tw * 2, 4), dtype=np.uint8)
                 # Graceful traveling body & fin undulation (stronger on flowing tail, calm on head)
@@ -269,11 +445,11 @@ def render_species_shl5(spec):
                         # Rotate normal by yaw into camera/underwater light space
                         wnx = nx * np.cos(yaw) - nz * np.sin(yaw)
                         wnz = nx * np.sin(yaw) + nz * np.cos(yaw)
-                        # Overhead-front sunlight Lambertian + subtle iridescent wet-scale glint!
-                        ndotl = np.clip(wnx * 0.16 - n_y * 0.78 + wnz * 0.60, 0.0, 1.0)
-                        shade = 0.79 + 0.30 * ndotl
-                        ndoth = np.clip(wnx * 0.08 - n_y * 0.44 + wnz * 0.89, 0.0, 1.0)
-                        spec = 20.0 * (ndoth ** 10)
+                        # Broad, velvety soft underwater Lambertian + gentle broad satin sheen (zero blocky spec islands!)
+                        ndotl = np.clip(wnx * 0.14 - n_y * 0.72 + wnz * 0.68, 0.0, 1.0)
+                        shade = 0.86 + 0.19 * ndotl
+                        ndoth = np.clip(wnx * 0.08 - n_y * 0.42 + wnz * 0.90, 0.0, 1.0)
+                        spec = 7.5 * (ndoth ** 3.2)
 
                         px = x * np.cos(yaw) - z * np.sin(yaw)
                         depth = x * np.sin(yaw) + z * np.cos(yaw)
@@ -300,7 +476,7 @@ def render_species_shl5(spec):
                                 dst[begin:end][valid] = values[valid].astype(np.uint8)
                                 zbuf[begin:end][valid] = zz[valid]
                 im = Image.fromarray(canvas, "RGBA").resize((tw, th), Image.Resampling.LANCZOS)
-                raw_frame = encode_pose(im, palette)
+                raw_frame = encode_pose_smooth(im, palette)
             frames.append(raw_frame[:4] + motion_row(raw_frame) + raw_frame[4:])
 
     # Compute lip landmarks for angles 3..10 if not explicitly supplied
@@ -338,19 +514,102 @@ def render_species_shl5(spec):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Compile ESP-Shoal SD-card & Studio resource packs")
+    parser.add_argument("--habitats-only", action="store_true",
+                        help="Only repack habitats & index (reuse existing .sh5 species files)")
+    parser.add_argument("--diorama", action="store_true",
+                        help="Pack custom wide 3-layer SHLY dioramas from assets/diorama/ if present")
+    parser.add_argument("--cinemagraph-dir", type=Path, default=None,
+                        help="Directory containing <id>_cinemagraph.mp4 seamless loops to pack into anim.shn")
+    args = parser.parse_args()
+
+    # UNIFIED FULL-WIDTH zero-split cinemagraph regions (ZERO center split, BOTH sides move in unison!):
+    # 8 seamless keyframes @ 3 keyfps -> temporally cross-faded at silky 15 Hz in C (~1.3-1.6 MiB per scene)!
+    CINEMAGRAPH_PATCHES = {
+        "wood": [
+            (0,   0,   1024, 72),  # FULL-WIDTH unbroken shimmering emerald water surface & upper sunbeams
+            (0,   72,  256, 192),  # Left lush swaying Vallisneria & aquatic stems
+            (200, 492, 460, 108),  # Full sunlit sandy riverbed dappled sunlight caustics
+        ],
+        "river": [
+            (0,   0,   1024, 80),  # FULL-WIDTH unbroken crystal turquoise water surface & diagonal sunbeams
+            (848, 104, 176, 200),  # Right gracefully swaying Vallisneria grass blades
+            (460, 456, 440, 144),  # Full sunlit white sand & foreground pebble caustics
+        ],
+        "blackwater": [
+            (0,   0,   1024, 84),  # FULL-WIDTH unbroken warm golden water surface & volumetric sunbeam canopy
+            (808, 84,  216, 220),  # Right gently swaying vertical hanging roots
+            (296, 360, 232, 136),  # Center curled Catappa leaf warm sunlit shimmer
+        ],
+        "reef": [
+            (0,   0,   1024, 76),  # FULL-WIDTH unbroken sparkling turquoise ocean surface & sunbeams!
+            (0,   164, 240, 184),  # LEFT waving purple sea fan & branching corals (in sync with right!)
+            (748, 84,  256, 188),  # RIGHT waving purple sea fan & pink soft corals
+            (312, 460, 400, 140),  # Full central sunlit white coral sand canyon caustics
+        ],
+    }
+
     (OUT / "species").mkdir(parents=True, exist_ok=True)
     (OUT / "habitats").mkdir(parents=True, exist_ok=True)
 
     manifest = {"version": 2, "habitats": [], "species": [], "stocks": []}
     total_bytes = 0
 
-    # 1. Pack all 4 habitats with soft multi-layer depth maps!
+    # 1. Pack all 4 rich habitats (optional wide 3-layer SHLY diorama when --diorama is passed)
     for spec in HABITATS_CATALOG:
         hdir = OUT / spec["dir"]
         hdir.mkdir(parents=True, exist_ok=True)
-        plate = Image.open(ASSETS / spec["jpg"]).convert("RGB")
+        ddir = DIORAMA / spec["id"]
+        if args.diorama and (ddir / "far.jpg").is_file() and (ddir / "mid.png").is_file() and (ddir / "fore.png").is_file():
+            far = Image.open(ddir / "far.jpg").convert("RGB")
+            mid = Image.open(ddir / "mid.png").convert("RGBA")
+            fore = Image.open(ddir / "fore.png").convert("RGBA")
+            assert far.size == (W_WIDE, H_PLATE), f"Expected {W_WIDE}x{H_PLATE} for {ddir}/far.jpg"
+            assert mid.size == (W_WIDE, H_PLATE) and fore.size == (W_WIDE, H_PLATE)
+
+            rgb565 = pack_rgb565_any(far)
+            (hdir / "plate.rgb565").write_bytes(rgb565)
+            print(f"Habitat {spec['id']:10s} ({spec['label']}) [3D Glass Aquarium {W_WIDE}x{H_PLATE}]:")
+            mid_blob = pack_shly_layer(mid, z_plane=0)
+            fore_blob = pack_shly_layer(fore, z_plane=105)
+            (hdir / "mid.lay").write_bytes(mid_blob)
+            (hdir / "fore.lay").write_bytes(fore_blob)
+
+            # Remove obsolete 600KB flat depth.bin (replaced by zero-overhead RLE mid.lay + fore.lay!)
+            old_depth = hdir / "depth.bin"
+            if old_depth.exists():
+                old_depth.unlink()
+
+            # Compact 1-bit compatibility mask from center-cropped mid|fore alpha
+            mid_a = np.asarray(mid.crop((48, 0, 48 + W_PLATE, H_PLATE)).getchannel("A"))
+            fore_a = np.asarray(fore.crop((48, 0, 48 + W_PLATE, H_PLATE)).getchannel("A"))
+            mask = Image.fromarray(((mid_a > 128) | (fore_a > 128)).astype(np.uint8) * 255, "L").convert("1")
+            (hdir / "mask.bin").write_bytes(mask.tobytes())
+            (hdir / "habitat.bin").write_bytes(pack_habitat_bin(spec))
+            sz = len(rgb565) + len(mid_blob) + len(fore_blob) + len(mask.tobytes()) + 178
+            total_bytes += sz
+            manifest["habitats"].append({
+                "id": spec["id"], "label": spec["label"], "dir": spec["dir"],
+                "marine": bool(spec["is_marine"]), "diorama_3d": True,
+            })
+            print(f"    total={sz/1024:.0f} KiB")
+            continue
+
+        anim_bytes = b""
+        vid_name = "amber_cinemagraph.mp4" if spec["id"] == "blackwater" else f"{spec['id']}_cinemagraph.mp4"
+        vid_path = (args.cinemagraph_dir / vid_name) if args.cinemagraph_dir else None
+        if vid_path and vid_path.is_file() and spec["id"] in CINEMAGRAPH_PATCHES:
+            plate, anim_bytes = pack_shan_cinemagraph(
+                vid_path, CINEMAGRAPH_PATCHES[spec["id"]], n_frames=8, fps_hz=3
+            )
+            (hdir / "anim.shn").write_bytes(anim_bytes)
+        else:
+            plate = Image.open(ASSETS / spec["jpg"]).convert("RGB")
+            old_anim = hdir / "anim.shn"
+            if old_anim.exists():
+                old_anim.unlink()
         assert plate.size == (W_PLATE, H_PLATE), f"Expected 1024x600 for {spec['jpg']}"
-        rgb565 = pack_rgb565(plate)
+        rgb565 = pack_rgb565_any(plate)
         (hdir / "plate.rgb565").write_bytes(rgb565)
 
         if spec["id"] == "wood":
@@ -368,30 +627,40 @@ def main():
         else:
             mask, depth = reef_occluder_and_depth(plate)
 
+        for stale in ("mid.lay", "fore.lay"):
+            sp = hdir / stale
+            if sp.exists():
+                sp.unlink()
         (hdir / "mask.bin").write_bytes(mask.tobytes())
         (hdir / "depth.bin").write_bytes(depth.tobytes())
         (hdir / "habitat.bin").write_bytes(pack_habitat_bin(spec))
-        # Also write convenience depth file for legacy wood/river/blackwater if desired
-        sz = len(rgb565) + len(mask.tobytes()) + depth.nbytes + 178
+        sz = len(rgb565) + len(mask.tobytes()) + depth.nbytes + len(anim_bytes) + 178
         total_bytes += sz
         manifest["habitats"].append({
-            "id": spec["id"], "label": spec["label"], "dir": spec["dir"], "marine": bool(spec["is_marine"])
+            "id": spec["id"], "label": spec["label"], "dir": spec["dir"],
+            "marine": bool(spec["is_marine"]), "diorama_3d": False, "cinemagraph": bool(anim_bytes),
         })
-        print(f"Habitat {spec['id']:10s} ({spec['label']}): {sz/1024:.0f} KiB")
+        anim_str = f" + SHAN {len(anim_bytes)/1024:.0f} KiB" if anim_bytes else ""
+        print(f"Habitat {spec['id']:10s} ({spec['label']}): {sz/1024:.0f} KiB{anim_str}")
 
-    # 2. Pack all 14 species into individual self-contained SHL5 files!
+    # 2. Pack all 18 species into individual self-contained SHL5 files!
     for spec in SPECIES_CATALOG:
         sp_id, label = spec[0], spec[1]
-        blob = render_species_shl5(spec)
         rel = f"species/{sp_id}.sh5"
-        (OUT / rel).write_bytes(blob)
-        total_bytes += len(blob)
+        out_path = OUT / rel
+        if args.habitats_only and out_path.is_file():
+            blob_len = out_path.stat().st_size
+        else:
+            blob = render_species_shl5(spec)
+            out_path.write_bytes(blob)
+            blob_len = len(blob)
+            print(f"Species {sp_id:14s} ({spec[3]}x{spec[4]}): {blob_len/1024:.1f} KiB")
+        total_bytes += blob_len
         manifest["species"].append({
             "id": sp_id, "name": label, "file": rel,
             "marine": bool(spec[6] & SP_MARINE), "bottom": bool(spec[6] & SP_BOTTOM),
-            "bytes": len(blob),
+            "bytes": blob_len,
         })
-        print(f"Species {sp_id:14s} ({spec[3]}x{spec[4]}): {len(blob)/1024:.1f} KiB")
 
     # 3. Pack binary index SHP2 (pack.bin) + JSON manifest (pack.json)
     buf = bytearray()
@@ -415,8 +684,8 @@ def main():
 
     (OUT / "pack.bin").write_bytes(buf)
     (OUT / "pack.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"\nPacked ESP-Shoal v2 SD pack: {len(HABITATS_CATALOG)} habitats, {len(SPECIES_CATALOG)} species, "
-          f"{len(STOCKS_CATALOG)} stocks -> {total_bytes / (1024*1024):.2f} MiB in {OUT}")
+    print(f"\nPacked ESP-Shoal v3 3D-Glass-Aquarium SD pack: {len(HABITATS_CATALOG)} habitats, "
+          f"{len(SPECIES_CATALOG)} species, {len(STOCKS_CATALOG)} stocks -> {total_bytes / (1024*1024):.2f} MiB in {OUT}")
 
 
 if __name__ == "__main__":

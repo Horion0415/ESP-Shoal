@@ -5,25 +5,33 @@
       "id": "wood",
       "label": "WOOD",
       "dir": "habitats/wood",
-      "marine": false
+      "marine": false,
+      "diorama_3d": false,
+      "cinemagraph": true
     },
     {
       "id": "river",
       "label": "RIVER",
       "dir": "habitats/river",
-      "marine": false
+      "marine": false,
+      "diorama_3d": false,
+      "cinemagraph": true
     },
     {
       "id": "blackwater",
       "label": "AMBER",
       "dir": "habitats/blackwater",
-      "marine": false
+      "marine": false,
+      "diorama_3d": false,
+      "cinemagraph": true
     },
     {
       "id": "reef",
       "label": "REEF",
       "dir": "habitats/reef",
-      "marine": true
+      "marine": true,
+      "diorama_3d": false,
+      "cinemagraph": true
     }
   ],
   "species": [
