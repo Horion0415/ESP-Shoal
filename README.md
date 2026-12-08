@@ -50,7 +50,15 @@ idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-For the S31, use `idf.py set-target esp32s31` and your UART port. A full flash installs the project's bootloader, partition table and application. The factory slot is `0x7f0000` bytes on a 16 MB flash configuration. Use `idf.py menuconfig` → **ESP-Shoal** to change the animation target. Serial commands include `scene`, `stock`, `mode`, `feed 500 180`, `startle 500 180`, `rate 30` and `rate 60`.
+ESP-IDF v6.1 lists the S31 as a preview target. In a fresh checkout, run:
+
+```sh
+idf.py --preview set-target esp32s31
+idf.py --preview build
+idf.py --preview -p /dev/ttyUSB0 flash monitor
+```
+
+Use the UART port for your board. A full flash installs the project's bootloader, partition table and application. The factory slot is `0x7f0000` bytes on a 16 MB flash configuration. Use `idf.py menuconfig` → **ESP-Shoal** to change the animation target. Serial commands include `scene`, `stock`, `mode`, `feed 500 180`, `startle 500 180`, `rate 30` and `rate 60`.
 
 ## Make it yours
 
