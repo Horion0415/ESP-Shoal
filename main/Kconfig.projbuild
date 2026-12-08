@@ -17,7 +17,6 @@ menu "ESP-Shoal"
         default 30
     choice SHOAL_PRESENT_MODE
         prompt "GSP panel presentation"
-        default SHOAL_PRESENT_DIRECT if IDF_TARGET_ESP32S31
         default SHOAL_PRESENT_PARTIAL
         help
             Partition mode uses internal draw buffers and transfers strips to
