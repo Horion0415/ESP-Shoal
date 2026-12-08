@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "app_main.c" "shoal.c" "shoal_render.c" "shoal_display.c" "shoal_touch.c"
+    SRCS "app_main.c" "shoal_display.c" "shoal_touch.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES esp-gsp esp_lcd esp_driver_gpio esp_driver_i2c esp_driver_uart
+    PRIV_REQUIRES shoal_core esp-gsp esp_lcd esp_driver_gpio esp_driver_i2c esp_driver_uart
                   esp_driver_usb_serial_jtag esp_app_format esp_hw_support esp_timer esp_psram
 )
 set(assets "${CMAKE_CURRENT_LIST_DIR}/../assets")

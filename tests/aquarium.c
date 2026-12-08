@@ -1,21 +1,67 @@
 // SPDX-License-Identifier: Apache-2.0
 // Host regression for fixed-step feeding, depth occlusion and the Canvas clip contract.
 #include "shoal.h"
-#include <assert.h>
+#include "shoal_damage.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define CHECK(condition)                                                                           \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                        \
+            exit(1);                                                                               \
+        }                                                                                          \
+    } while (0)
+
 static void *read_asset(const char *path, size_t size)
 {
     FILE *f = fopen(path, "rb");
-    assert(f);
+    CHECK(f);
     void *data = malloc(size);
-    assert(data && fread(data, 1, size, f) == size && fgetc(f) == EOF);
+    CHECK(data && fread(data, 1, size, f) == size && fgetc(f) == EOF);
     fclose(f);
     return data;
 }
+static void check_damage(const ShoalAssets *assets, uint16_t *reference, uint16_t *retained)
+{
+    Shoal world;
+    ShoalDamage history = {0};
+    ShoalRect dirty[SHOAL_DAMAGE_MAX];
+    ShoalConfig config = {.school_size = 15, .cruise_speed = 70};
+    shoal_init(&world, 42, &config);
+    size_t total_area = 0;
+    for (unsigned frame = 0; frame < 360; ++frame) {
+        if (frame % 120 == 0)
+            shoal_cycle_scene(&world);
+        if (frame % 43 == 0)
+            shoal_cycle_stock(&world);
+        if (frame % 61 == 0)
+            shoal_cycle_mode(&world);
+        if (frame % 19 == 0)
+            shoal_tap(&world, (frame * 17 + 140) % 1024, frame % 2 ? 170 : 522);
+        for (unsigned step = 0; step <= frame % 4; ++step)
+            shoal_step(&world, 1.f / 60);
+        unsigned count = shoal_damage_update(&history, &world, assets, dirty);
+        CHECK(count <= SHOAL_DAMAGE_MAX);
+        shoal_render(&world, assets, reference, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+        for (unsigned i = 0; i < count; ++i) {
+            ShoalRect r = dirty[i];
+            CHECK(r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 &&
+                  r.x + r.w <= SHOAL_WIDTH && r.y + r.h <= SHOAL_HEIGHT);
+            shoal_render(&world, assets, retained + r.y * SHOAL_WIDTH + r.x, SHOAL_WIDTH,
+                         r.x, r.y, r.w, r.h);
+            total_area += r.w * r.h;
+        }
+        CHECK(memcmp(reference, retained, SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(*reference)) == 0);
+        CHECK(shoal_damage_update(&history, &world, assets, dirty) == 0);
+    }
+    printf("360 retained frames match; mean submitted area %.1f%% (16 fish)\n",
+           100.0 * total_area / (360.0 * SHOAL_WIDTH * SHOAL_HEIGHT));
+}
+
 int main(int argc, char **argv)
 {
     Shoal a, b;
@@ -27,22 +73,22 @@ int main(int argc, char **argv)
         shoal_step(&a, 1.f / 60);
         shoal_step(&b, 1.f / 60);
         for (unsigned j = 0; j < a.count; j++) {
-            assert(isfinite(a.fish[j].heading));
-            assert(a.fish[j].x >= 0 && a.fish[j].x < 1024 && a.fish[j].y >= 0 && a.fish[j].y < 600);
+            CHECK(isfinite(a.fish[j].heading));
+            CHECK(a.fish[j].x >= 0 && a.fish[j].x < 1024 && a.fish[j].y >= 0 && a.fish[j].y < 600);
         }
     }
-    assert(a.meals > 0 && memcmp(&a, &b, sizeof(a)) == 0);
+    CHECK(a.meals > 0 && memcmp(&a, &b, sizeof(a)) == 0);
     printf("7 fish, deterministic feeding: %u meals in 35 seconds\n", a.meals);
     shoal_tap(&b, 50, 25);
-    assert(b.scene == 1);
+    CHECK(b.scene == 1);
     for (int i = 0; i < SHOAL_STOCKS; i++)
         shoal_tap(&b, 150, 25);
-    assert(b.stock == 0);
+    CHECK(b.stock == 0);
     shoal_tap(&b, 250, 25);
     shoal_tap(&b, 480, 212);
-    assert(b.mode == 1 && b.scare_age == 0 && b.scare_x == 480);
+    CHECK(b.mode == 1 && b.scare_age == 0 && b.scare_x == 480);
     shoal_tap(&b, 250, 25);
-    assert(b.mode == 2 && b.challenge_left == 45);
+    CHECK(b.mode == 2 && b.challenge_left == 45);
     for (int i = 0; i < 60 * 45; i++) {
         if (i % 100 == 0 && b.challenge_meals < 8) {
             const ShoalFish *f = &b.fish[0];
@@ -50,24 +96,37 @@ int main(int argc, char **argv)
         }
         shoal_step(&b, 1.f / 60);
     }
-    assert(b.challenge_meals == 8);
+    CHECK(b.challenge_meals == 8);
+    ShoalLife life;
+    shoal_life_init(&life, 42);
+    ShoalShrimp *shrimp = &life.shrimp[0];
+    int mouth_x = (int)(shrimp->x + 8 * shrimp->facing), mouth_y = (int)(shrimp->y - 5);
+    CHECK(shoal_life_graze(&life, mouth_x, mouth_y));
+    CHECK(!shoal_life_graze(&life, mouth_x, mouth_y));
+    shoal_life_startle(&life, mouth_x, mouth_y);
+    CHECK(shrimp->escape > 0);
+    float before = shrimp->x;
+    shoal_life_step(&life, 1.f / 60, 0, 0, 0, false);
+    CHECK(shrimp->x != before);
     const size_t frame_size = SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(uint16_t);
     FILE *atlas_file = fopen("assets/fish-atlas.bin", "rb");
-    assert(atlas_file && fseek(atlas_file, 0, SEEK_END) == 0);
+    CHECK(atlas_file && fseek(atlas_file, 0, SEEK_END) == 0);
     size_t atlas_size = (size_t)ftell(atlas_file);
     fclose(atlas_file);
+    const size_t mask_size = SHOAL_WIDTH * SHOAL_HEIGHT / 8;
     ShoalAssets assets = {
-        .background = read_asset("assets/habitat.rgb565", frame_size),
-        .mask = read_asset("assets/habitat-mask.bin", SHOAL_WIDTH * SHOAL_HEIGHT / 8),
+        .scenes = {{read_asset("assets/habitat.rgb565", frame_size),
+                    read_asset("assets/habitat-mask.bin", mask_size)},
+                   {read_asset("assets/riverbank.rgb565", frame_size),
+                    read_asset("assets/riverbank-mask.bin", mask_size)},
+                   {read_asset("assets/blackwater.rgb565", frame_size),
+                    read_asset("assets/blackwater-mask.bin", mask_size)}},
         .atlas = read_asset("assets/fish-atlas.bin", atlas_size),
-        .other_background = {read_asset("assets/riverbank.rgb565", frame_size),
-                             read_asset("assets/blackwater.rgb565", frame_size)},
-        .other_mask = {read_asset("assets/riverbank-mask.bin", SHOAL_WIDTH * SHOAL_HEIGHT / 8),
-                       read_asset("assets/blackwater-mask.bin", SHOAL_WIDTH * SHOAL_HEIGHT / 8)}};
-    assert(shoal_atlas_valid(assets.atlas, atlas_size));
-    assert(!shoal_atlas_valid(assets.atlas, atlas_size - 1));
+    };
+    CHECK(shoal_atlas_valid(assets.atlas, atlas_size));
+    CHECK(!shoal_atlas_valid(assets.atlas, atlas_size - 1));
     uint16_t *full = malloc(frame_size), *tiles = malloc(frame_size);
-    assert(full && tiles);
+    CHECK(full && tiles);
     shoal_init(&a, 0x53484f41, &shoal_default_config);
     for (int i = 0; i < 104; i++)
         shoal_step(&a, 1.f / 60);
@@ -75,28 +134,30 @@ int main(int argc, char **argv)
     for (int y = 0; y < 600; y += 20)
         for (int x = 0; x < 1024; x += 64)
             shoal_render(&a, &assets, tiles + y * 1024 + x, 1024, x, y, 64, 20);
-    assert(memcmp(full, tiles, frame_size) == 0);
+    CHECK(memcmp(full, tiles, frame_size) == 0);
+    memcpy(tiles, assets.scenes[a.scene].pixels, frame_size);
+    shoal_render_overlays(&a, &assets, tiles, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+    CHECK(memcmp(full, tiles, frame_size) == 0);
     if (argc == 2) {
         FILE *out = fopen(argv[1], "wb");
-        assert(out && fwrite(full, 1, frame_size, out) == frame_size);
+        CHECK(out && fwrite(full, 1, frame_size, out) == frame_size);
         fclose(out);
     }
-    memset((void *)assets.mask, 255, SHOAL_WIDTH * SHOAL_HEIGHT / 8);
+    check_damage(&assets, full, tiles);
+    memset((void *)assets.scenes[0].mask, 255, SHOAL_WIDTH * SHOAL_HEIGHT / 8);
     for (unsigned j = 0; j < a.count; j++)
         a.fish[j].z = -60;
     shoal_render(&a, &assets, full, 1024, 0, 0, 1024, 600);
     a.count = 0;
     shoal_render(&a, &assets, tiles, 1024, 0, 0, 1024, 600);
-    assert(memcmp(full, tiles, frame_size) == 0);
-    for (int i = 0; i < 2; i++) {
-        free((void *)assets.other_background[i]);
-        free((void *)assets.other_mask[i]);
+    CHECK(memcmp(full, tiles, frame_size) == 0);
+    for (int i = 0; i < SHOAL_SCENES; i++) {
+        free((void *)assets.scenes[i].pixels);
+        free((void *)assets.scenes[i].mask);
     }
     free(full);
     free(tiles);
     free((void *)assets.atlas);
-    free((void *)assets.mask);
-    free((void *)assets.background);
     puts("full/480 clipped regions agree; all rear fish hidden by foreground mask");
     return 0;
 }

@@ -176,7 +176,7 @@ def host(args):
             "--ready-file",
             str(ready),
         ]
-        env = {**os.environ, "SHOAL_SEED": str(args.seed)}
+        env = {**os.environ, "SHOAL_SEED": str(args.seed), "SHOAL_FPS": str(args.fps)}
         if args.school_size is not None:
             env["SHOAL_SCHOOL_SIZE"] = str(args.school_size)
         with ExitStack() as children:
@@ -225,6 +225,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--port", type=int, default=8080, help="web UI port, 0 to select a free port"
+    )
+    parser.add_argument(
+        "--fps",
+        type=int,
+        choices=(30, 60),
+        default=60,
+        help="requested aquarium refresh rate",
     )
     parser.add_argument("--seed", type=lambda v: int(v, 0), default=0x53484F41)
     parser.add_argument(

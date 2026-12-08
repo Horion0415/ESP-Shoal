@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "shoal.h"
+#include "shoal_catalog.h"
+#include "shoal_footprints.h"
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define PI_F 3.14159265f
 #define TAU_F (2.0f * PI_F)
@@ -64,7 +66,14 @@ bool shoal_atlas_valid(const uint8_t *p, size_t n)
     return le32(dir + 4 * ATLAS_FRAMES) == n;
 }
 
-static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, int scene)
+typedef struct {
+    const uint8_t *sprite;
+    int sx, sy, tilt, u_step, v_step, index;
+    bool flipped;
+    ShoalRect rect;
+} FishProjection;
+
+static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets)
 {
     float facing = cosf(f->heading);
     float yaw = atan2f(sinf(f->heading), fabsf(facing));
@@ -73,46 +82,80 @@ static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, in
     int phase = (int)(f->phase * (SHOAL_PHASES / TAU_F)) % SHOAL_PHASES;
     int index = (f->species * SHOAL_ANGLES + angle) * SHOAL_PHASES + phase;
     const uint8_t *sprite = assets->atlas + le32(assets->atlas + ATLAS_DIRECTORY + 4 * index);
-    const uint8_t *palette = assets->atlas + 12 + 512 * f->species;
     int tile_x = sprite[0], tile_y = sprite[1], tile_w = sprite[2], tile_h = sprite[3];
     float scale = f->size * (1.f + f->z * .0015f);
     int w = (int)(SHOAL_ATLAS_W * scale), h = (int)(SHOAL_ATLAS_H * scale);
     int sx = (int)f->x - w / 2, sy = (int)(f->y + f->z * .12f) - h / 2;
     int tilt = (int)(f->lift * 12);
-    int left = sx > c->x ? sx : c->x, right = sx + w < c->r ? sx + w : c->r;
-    if (left >= right || sy + h + 12 <= c->y || sy - 12 >= c->b)
-        return;
     int32_t u_step = (SHOAL_ATLAS_W << 12) / w, v_step = (SHOAL_ATLAS_H << 12) / h;
-    for (int px = left; px < right; ++px) {
-        int u = ((px - sx) * u_step) >> 12;
-        if (facing < 0)
-            u = SHOAL_ATLAS_W - 1 - u;
-        if (u < tile_x || u >= tile_x + tile_w)
-            continue;
-        int top = sy + tilt * (u - SHOAL_ATLAS_W / 2) / (SHOAL_ATLAS_W / 2);
-        int start = top > c->y ? top : c->y, end = top + h < c->b ? top + h : c->b;
+    // Project only the baked crop; end-on poses occupy a small part of the atlas cell.
+    int u0 = facing < 0 ? SHOAL_ATLAS_W - tile_x - tile_w : tile_x;
+    int left = sx + ((u0 << 12) + u_step - 1) / u_step;
+    int right = sx + (((u0 + tile_w) << 12) + u_step - 1) / u_step;
+    int start = sy + ((tile_y << 12) + v_step - 1) / v_step - abs(tilt);
+    int end = sy + (((tile_y + tile_h) << 12) + v_step - 1) / v_step + abs(tilt);
+    if (right > sx + w)
+        right = sx + w;
+
+    return (FishProjection){.sprite = sprite, .sx = sx, .sy = sy, .tilt = tilt,
+                            .u_step = u_step, .v_step = v_step, .flipped = facing < 0,
+                            .index = index, .rect = {left, start, right - left, end - start}};
+}
+
+static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, int scene)
+{
+    FishProjection pose = project_fish(f, assets);
+    const uint8_t *sprite = pose.sprite;
+    const uint8_t *palette = assets->atlas + 12 + 512 * f->species;
+    int tile_x = sprite[0], tile_y = sprite[1], tile_w = sprite[2], tile_h = sprite[3];
+    int sx = pose.sx, sy = pose.sy, tilt = pose.tilt;
+    int u_step = pose.u_step, v_step = pose.v_step;
+    int left = pose.rect.x > c->x ? pose.rect.x : c->x;
+    int right = pose.rect.x + pose.rect.w < c->r ? pose.rect.x + pose.rect.w : c->r;
+    int start = pose.rect.y > c->y ? pose.rect.y : c->y;
+    int end = pose.rect.y + pose.rect.h < c->b ? pose.rect.y + pose.rect.h : c->b;
+    if (left >= right || start >= end)
+        return;
+    const uint8_t *indices = sprite + 4;
+    const uint8_t *opacity = indices + tile_w * tile_h;
+    // Traverse PSRAM and texture rows together; keep the projection in bounded scratch.
+    enum { STRIP = 96 };
+    for (int base = left; base < right; base += STRIP) {
+        int length = right - base < STRIP ? right - base : STRIP;
+        int8_t source_x[STRIP];
+        int32_t v_offset[STRIP];
+        for (int j = 0; j < length; ++j) {
+            int u = ((base + j - sx) * u_step) >> 12;
+            if (pose.flipped)
+                u = SHOAL_ATLAS_W - 1 - u;
+            source_x[j] = (int8_t)(u - tile_x);
+            v_offset[j] = -(tilt * (u - SHOAL_ATLAS_W / 2) / (SHOAL_ATLAS_W / 2)) * v_step;
+        }
         for (int py = start; py < end; ++py) {
-            int v = ((py - top) * v_step) >> 12;
-            if (v < tile_y || v >= tile_y + tile_h)
-                continue;
-            int n = (v - tile_y) * tile_w + u - tile_x;
-            const uint8_t *indices = sprite + 4;
-            unsigned a = (indices[tile_w * tile_h + n / 2] >> ((n & 1) * 4)) & 15;
-            if (!a)
-                continue;
-            int p = py * SHOAL_WIDTH + px;
-            if (f->z < 4 && (assets->mask[p >> 3] & (128 >> (p & 7))))
-                continue;
-            const uint8_t *rgb = palette + 2 * indices[n];
-            unsigned color = rgb[0] | (unsigned)rgb[1] << 8;
-            if (scene == 2) { // Absorption in tannin-stained water.
-                unsigned red = color >> 11, green = (color >> 5) & 63, blue = color & 31;
-                color = (red << 11) | ((green * 14 / 16) << 5) | (blue * 11 / 16);
+            uint16_t *dst = c->out + (py - c->y) * c->stride + base - c->x;
+            const uint8_t *mask = assets->scenes[scene].mask + (py * SHOAL_WIDTH) / 8;
+            int source_y = (py - sy) * v_step;
+            for (int j = 0; j < length; ++j) {
+                int u = source_x[j], v = ((source_y + v_offset[j]) >> 12) - tile_y;
+                if ((unsigned)v >= (unsigned)tile_h)
+                    continue;
+                int n = v * tile_w + u;
+                unsigned a = (opacity[n / 2] >> ((n & 1) * 4)) & 15;
+                if (!a)
+                    continue;
+                int px = base + j;
+                if (f->z < 4 && (mask[px >> 3] & (128 >> (px & 7))))
+                    continue;
+                const uint8_t *rgb = palette + 2 * indices[n];
+                unsigned color = rgb[0] | (unsigned)rgb[1] << 8;
+                if (scene == 2) {
+                    unsigned green = (color >> 5) & 63, blue = color & 31;
+                    color = (color & 0xf800) | ((green * 14 / 16) << 5) | (blue * 11 / 16);
+                }
+                if (f->z < -48)
+                    a = a * 13 / 15;
+                dst[j] = blend(color, dst[j], a);
             }
-            if (f->z < -48)
-                a = a * 13 / 15;
-            uint16_t *dst = c->out + (py - c->y) * c->stride + px - c->x;
-            *dst = blend(color, *dst, a);
         }
     }
 }
@@ -160,11 +203,9 @@ static void controls(const Shoal *s, Clip *c)
     if (c->y >= 45 || c->b <= 8)
         return;
     static const char *const scenes[] = {"WOOD", "RIVER", "AMBER"};
-    static const char *const stocks[] = {"MIXED", "NEON",   "CHERRY", "RASBORA",
-                                         "HONEY", "BRONZE", "PANDA"};
     static const char *const modes[] = {"FEED", "KNOCK", "FORAGE"};
     badge(c, 12, 94, scenes[s->scene], 0xe752);
-    badge(c, 112, 93, stocks[s->stock], 0xe752);
+    badge(c, 112, 93, shoal_stocks[s->stock].name, 0xe752);
     badge(c, 211, 97, modes[s->mode], 0xf653);
     if (s->mode == 2) {
         char score[] = "0/8 00S";
@@ -179,12 +220,19 @@ static void controls(const Shoal *s, Clip *c)
               0xff32);
     }
 }
-// Refract narrow portions of background vegetation around their anchored base.
-static void current(const Shoal *s, const ShoalAssets *a, Clip *c)
+static ShoalRect current_bounds(int scene)
 {
-    int sx = s->scene == 0 ? 76 : s->scene == 1 ? 821 : 72;
-    int sy = s->scene == 0 ? 137 : s->scene == 1 ? 130 : 253;
-    int width = 97, height = 84;
+    static const ShoalRect patches[] = {{76, 137, 97, 84}, {821, 130, 97, 84}, {72, 253, 97, 84}};
+    return patches[scene];
+}
+
+// Refract narrow portions of background vegetation around their anchored base.
+static void current(const Shoal *s, const ShoalBackdrop *a, Clip *c)
+{
+    ShoalRect area = current_bounds(s->scene);
+    int sx = area.x, sy = area.y, width = area.w, height = area.h;
+    if (sx + width <= c->x || sx >= c->r)
+        return;
     int start = c->y > sy ? c->y : sy, end = c->b < sy + height ? c->b : sy + height;
     for (int y = start; y < end; y++) {
         float v = (float)(y - sy) / height;
@@ -195,34 +243,39 @@ static void current(const Shoal *s, const ShoalAssets *a, Clip *c)
         int l = sx + inset > c->x ? sx + inset : c->x,
             r = sx + width - inset < c->r ? sx + width - inset : c->r;
         if (r > l)
-            memcpy(c->out + (y - c->y) * c->stride + l - c->x,
-                   a->background + y * SHOAL_WIDTH + l + d, (size_t)(r - l) * 2);
+            memcpy(c->out + (y - c->y) * c->stride + l - c->x, a->pixels + y * SHOAL_WIDTH + l + d,
+                   (size_t)(r - l) * 2);
     }
 }
 
-void shoal_render(const Shoal *s, const ShoalAssets *a, uint16_t *out, int stride, int x, int y,
-                  int w, int h)
+static ShoalFootprint mote_position(const Shoal *s, int i)
 {
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > SHOAL_WIDTH - x || h > SHOAL_HEIGHT - y ||
-        stride < w)
+    float phase = i * 2.39996f;
+    int px = (int)fmodf(47 * i + s->time * (1.7f + i % 3) + 5 * sinf(phase + s->time * .23f) +
+                SHOAL_WIDTH,
+                SHOAL_WIDTH);
+    int py = (int)(75 + (i * 83) % 345 + 7 * sinf(phase + s->time * .14f));
+    return (ShoalFootprint){px, py, i % 4 == 0 ? 2 : 1, 1, 0};
+}
+
+static bool valid_clip(int stride, int x, int y, int w, int h)
+{
+    return x >= 0 && y >= 0 && w > 0 && h > 0 && w <= SHOAL_WIDTH - x &&
+           h <= SHOAL_HEIGHT - y && stride >= w;
+}
+
+void shoal_render_overlays(const Shoal *s, const ShoalAssets *a, uint16_t *out, int stride,
+                           int x, int y, int w, int h)
+{
+    if (!valid_clip(stride, x, y, w, h))
         return;
     Clip c = {out, stride, x, y, x + w, y + h};
-    ShoalAssets selected = *a;
-    if (s->scene) {
-        selected.background = a->other_background[s->scene - 1];
-        selected.mask = a->other_mask[s->scene - 1];
-    }
-    a = &selected;
-    for (int j = 0; j < h; ++j)
-        memcpy(out + j * stride, a->background + (y + j) * SHOAL_WIDTH + x, (size_t)w * 2);
-    current(s, a, &c);
+    const ShoalBackdrop *backdrop = &a->scenes[s->scene];
+    current(s, backdrop, &c);
     // Pinpricks of suspended matter drift at different depths and speeds.
-    for (int i = 0; i < 22; ++i) {
-        float phase = i * 2.39996f;
-        int px = (int)fmodf(47 * i + s->time * (1.7f + i % 3) + 5 * sinf(phase + s->time * .23f) +
-                                SHOAL_WIDTH,
-                            SHOAL_WIDTH);
-        int py = (int)(75 + (i * 83) % 345 + 7 * sinf(phase + s->time * .14f));
+    for (int i = 0; i < SHOAL_MOTES; ++i) {
+        ShoalFootprint mote = mote_position(s, i);
+        int px = mote.x, py = mote.y;
         dot(&c, px, py, 0xdef3, (unsigned)(3 + i % 5));
         if (i % 4 == 0)
             dot(&c, px + 1, py, 0xce91, 3);
@@ -258,5 +311,52 @@ void shoal_render(const Shoal *s, const ShoalAssets *a, uint16_t *out, int strid
                 (int)(s->ripple_y + .38f * radius * sinf(theta)), 0xc6d1, alpha);
         }
     }
+    shoal_life_draw(&s->life, s->scene, out, stride, x, y, w, h);
     controls(s, &c);
+}
+
+void shoal_render(const Shoal *s, const ShoalAssets *a, uint16_t *out, int stride, int x, int y,
+                  int w, int h)
+{
+    if (!valid_clip(stride, x, y, w, h))
+        return;
+    const uint16_t *source = a->scenes[s->scene].pixels + y * SHOAL_WIDTH + x;
+    if (w == SHOAL_WIDTH && stride == w) {
+        memcpy(out, source, (size_t)w * h * sizeof(*out));
+    } else {
+        for (int row = 0; row < h; ++row)
+            memcpy(out + row * stride, source + row * SHOAL_WIDTH, (size_t)w * sizeof(*out));
+    }
+    shoal_render_overlays(s, a, out, stride, x, y, w, h);
+}
+
+// Keep damage geometry beside compositing so both paths use the same poses.
+void shoal_frame_footprints(const Shoal *s, const ShoalAssets *a, ShoalFootprint out[SHOAL_DAMAGE_OBJECTS])
+{
+    for (unsigned i = 0; i < s->count; ++i) {
+        const ShoalFish *f = &s->fish[i];
+        FishProjection p = project_fish(f, a);
+        // Position/scale can change within a cropped box, and crossing depth can swap order.
+        // Fish are redrawn each simulation step to preserve those intersections.
+        out[i] = (ShoalFootprint){p.rect.x, p.rect.y, p.rect.w, p.rect.h, (unsigned)(2 * p.index + p.flipped)};
+    }
+    out += SHOAL_MAX_FISH;
+    for (unsigned i = 0; i < SHOAL_MAX_FOOD; ++i) {
+        const ShoalFood *f = &s->food[i];
+        if (f->active)
+            out[i] = (ShoalFootprint){(int)f->x - 1, (int)(f->y + f->z * .12f), 3, 2, 0};
+    }
+    out += SHOAL_MAX_FOOD;
+    shoal_life_footprints(&s->life, s->scene, out);
+    out += SHOAL_LIFE_OBJECTS;
+    for (int i = 0; i < SHOAL_MOTES; ++i)
+        out[i] = mote_position(s, i);
+    out += SHOAL_MOTES;
+    ShoalRect r = current_bounds(s->scene);
+    out[0] = (ShoalFootprint){r.x, r.y, r.w, r.h, 0};
+    if (s->ripple_age < 1.1f)
+        out[1] = (ShoalFootprint){(int)s->ripple_x - 28, (int)s->ripple_y - 12, 57, 25, (unsigned)(s->ripple_age * 1000)};
+    out[2] = (ShoalFootprint){12, 8, 296, 37, (unsigned)(s->stock * 3 + s->mode)};
+    if (s->mode == 2)
+        out[3] = (ShoalFootprint){315, 8, 97, 37, s->challenge_meals * 64 + (unsigned)ceilf(s->challenge_left)};
 }

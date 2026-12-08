@@ -74,22 +74,34 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     (void)esp_gsp_canvas_invalidate(ui, GSP_AQUARIUM_BIND_HABITAT);
 }
 
+static void release_assets(void)
+{
+    for (int i = 0; i < SHOAL_SCENES; ++i) {
+        free((void *)assets.scenes[i].pixels);
+        free((void *)assets.scenes[i].mask);
+    }
+    free((void *)assets.atlas);
+    assets = (ShoalAssets){0};
+}
+
 esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
 {
     const size_t background_bytes = SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(uint16_t);
     const size_t mask_bytes = SHOAL_WIDTH * SHOAL_HEIGHT / 8;
     size_t atlas_bytes = 0;
-    assets.background = read_asset("habitat.rgb565", background_bytes, NULL);
-    assets.mask = read_asset("habitat-mask.bin", mask_bytes, NULL);
-    assets.other_background[0] = read_asset("riverbank.rgb565", background_bytes, NULL);
-    assets.other_mask[0] = read_asset("riverbank-mask.bin", mask_bytes, NULL);
-    assets.other_background[1] = read_asset("blackwater.rgb565", background_bytes, NULL);
-    assets.other_mask[1] = read_asset("blackwater-mask.bin", mask_bytes, NULL);
+    const char *const backgrounds[] = {"habitat.rgb565", "riverbank.rgb565", "blackwater.rgb565"};
+    const char *const masks[] = {"habitat-mask.bin", "riverbank-mask.bin", "blackwater-mask.bin"};
+    for (int i = 0; i < SHOAL_SCENES; ++i) {
+        assets.scenes[i].pixels = read_asset(backgrounds[i], background_bytes, NULL);
+        assets.scenes[i].mask = read_asset(masks[i], mask_bytes, NULL);
+        if (!assets.scenes[i].pixels || !assets.scenes[i].mask) {
+            release_assets();
+            return ESP_GSP_FAIL;
+        }
+    }
     assets.atlas = read_asset("fish-atlas.bin", 0, &atlas_bytes);
-    if (!assets.background || !assets.mask || !assets.other_background[0] ||
-        !assets.other_mask[0] || !assets.other_background[1] || !assets.other_mask[1] ||
-        !assets.atlas || !shoal_atlas_valid(assets.atlas, atlas_bytes)) {
-        fprintf(stderr, "ESP-Shoal: missing habitat or invalid fish atlas\n");
+    if (!shoal_atlas_valid(assets.atlas, atlas_bytes)) {
+        release_assets();
         return ESP_GSP_FAIL;
     }
 
@@ -113,7 +125,9 @@ esp_gsp_err_t gsp_bridge_app_init(esp_gsp_handle_t ui)
     pressed = false;
     remainder = 0;
     previous_ms = gsp_sim_bridge_time_ms();
-    timer = esp_gsp_timer_create(ui, 33, tick, NULL);
+    const char *fps = getenv("SHOAL_FPS");
+    int period_ms = fps && atoi(fps)==30 ? 33 : 16;
+    timer = esp_gsp_timer_create(ui, period_ms, tick, NULL);
     fprintf(stderr, "ESP-Shoal: GSP canvas 1024x600, %u fish, seed 0x%08x\n", world.count,
             seed ? (uint32_t)strtoul(seed, NULL, 0) : 0x53484f41u);
     return timer ? ESP_GSP_OK : ESP_GSP_ERR_NO_MEM;
@@ -125,13 +139,6 @@ void gsp_bridge_app_deinit(esp_gsp_handle_t ui)
         esp_gsp_timer_delete(ui, timer);
     esp_gsp_set_pointer_observer(ui, NULL, NULL);
     esp_gsp_canvas_stop(ui, GSP_AQUARIUM_BIND_HABITAT);
-    free((void *)assets.background);
-    free((void *)assets.mask);
-    for (unsigned i = 0; i < 2; ++i) {
-        free((void *)assets.other_background[i]);
-        free((void *)assets.other_mask[i]);
-    }
-    free((void *)assets.atlas);
-    assets = (ShoalAssets){0};
+    release_assets();
     timer = NULL;
 }

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(shoal_regression LANGUAGES C)
+add_subdirectory(../components/shoal_core shoal_core)
+add_executable(aquarium_test aquarium.c)
+target_link_libraries(aquarium_test PRIVATE shoal_core)
+enable_testing()
+add_test(NAME aquarium COMMAND aquarium_test)
+set_tests_properties(aquarium PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -1,11 +1,9 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.22)
 project(esp_shoal_simulator LANGUAGES C)
 add_subdirectory("${ESP_GSP_COMPONENT_DIR}/tools/sim_bridge" sim_bridge)
+add_subdirectory(../../components/shoal_core shoal_core)
 
-set(engine "${CMAKE_CURRENT_SOURCE_DIR}/../../main")
-gsp_add_backend(aquarium SOURCES aquarium.c "${engine}/shoal.c" "${engine}/shoal_render.c"
-    INCLUDE_DIRECTORIES "${engine}" SCENES "${CMAKE_CURRENT_SOURCE_DIR}/../../scenes/aquarium.json")
-if(UNIX)
-    target_link_libraries(aquarium PRIVATE m)
-    target_link_libraries(aquarium_module PRIVATE m)
-endif()
+gsp_add_backend(aquarium SOURCES aquarium.c
+    SCENES "${CMAKE_CURRENT_SOURCE_DIR}/../../scenes/aquarium.json")
+target_link_libraries(aquarium PRIVATE shoal_core)
+target_link_libraries(aquarium_module PRIVATE shoal_core)

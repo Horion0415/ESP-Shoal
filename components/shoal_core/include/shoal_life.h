@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum { SHOAL_SHRIMP = 4, SHOAL_SNAILS = 2 };
+enum { SHOAL_LIFE_OBJECTS = SHOAL_SHRIMP + SHOAL_SNAILS + 3 };
+
+typedef struct {
+    int16_t x, y, w, h;
+    uint32_t pose;
+} ShoalFootprint;
+
+typedef struct {
+    float x, y; // Body centre and ground-contact height, in screen pixels.
+    float target_x, target_y, wait, phase, escape, escape_vx, feeding;
+    int facing;
+} ShoalShrimp;
+
+typedef struct {
+    float distance, phase;
+} ShoalSnail;
+
+typedef struct {
+    ShoalShrimp shrimp[SHOAL_SHRIMP];
+    ShoalSnail snail[SHOAL_SNAILS];
+    uint32_t rng;
+    float time;
+    int scene;
+} ShoalLife;
+
+void shoal_life_init(ShoalLife *life, uint32_t seed);
+void shoal_life_step(ShoalLife *life, float dt, int scene, float food_x, float food_y, bool food_active);
+void shoal_life_startle(ShoalLife *life, int x, int y);
+bool shoal_life_graze(ShoalLife *life, int food_x, int food_y);
+// Stable painter order. Each rectangle includes bent leaves, tilt and contact shadow.
+void shoal_life_footprints(const ShoalLife *life, int scene, ShoalFootprint out[SHOAL_LIFE_OBJECTS]);
+// pixels points to the clip origin. Stride is measured in RGB565 pixels.
+void shoal_life_draw(const ShoalLife *life, int scene, uint16_t *pixels,
+                     int stride, int x, int y, int w, int h);

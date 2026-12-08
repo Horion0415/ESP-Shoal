@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "shoal_life.h"
 
 enum {
     SHOAL_WIDTH = 1024,
@@ -34,6 +35,7 @@ typedef struct {
 } ShoalFood;
 typedef struct {
     ShoalConfig config;
+    ShoalLife life;
     ShoalFish fish[SHOAL_MAX_FISH];
     ShoalFood food[SHOAL_MAX_FOOD];
     double time, next_school_goal;
@@ -45,11 +47,13 @@ typedef struct {
     unsigned challenge_meals;
 } Shoal;
 typedef struct {
-    const uint16_t *background;
+    const uint16_t *pixels;
     const uint8_t *mask;
+} ShoalBackdrop;
+
+typedef struct {
+    ShoalBackdrop scenes[SHOAL_SCENES];
     const uint8_t *atlas;
-    const uint16_t *other_background[2];
-    const uint8_t *other_mask[2];
 } ShoalAssets;
 void shoal_init(Shoal *world, uint32_t seed, const ShoalConfig *config);
 // Fixed step in seconds; both frontends use 1/60.
@@ -64,3 +68,6 @@ void shoal_feed(Shoal *world, int screen_x, int screen_y);
 // RGB565. pixels already points to the clip's top left; stride is in pixels.
 void shoal_render(const Shoal *world, const ShoalAssets *assets, uint16_t *pixels, int stride,
                   int x, int y, int w, int h);
+// Draw onto a clip already filled with the current scene's RGB565 background.
+void shoal_render_overlays(const Shoal *world, const ShoalAssets *assets, uint16_t *pixels,
+                           int stride, int x, int y, int w, int h);

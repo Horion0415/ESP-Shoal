@@ -1,27 +1,20 @@
-# 栖流的水景
+# Aquarium assets
 
-三张水景原画均为本项目生成的原创图像。JPEG 保留 1024 × 600 原生构图，模拟器和设备使用相同的 RGB565 底图与前景遮罩。
+The habitat images and animal cutouts are original AI-generated artwork for ESP-Shoal. The editable inputs and generated runtime files are included. To the extent the contributors hold rights in the artwork, they provide it under the repository's Apache-2.0 license.
 
-| 原画 | 水景 | 前景遮挡 |
-| --- | --- | --- |
-| `habitat.jpg` | 水草与沉木 | 分叉沉木、附生水草和近岸石组 |
-| `riverbank.jpg` | 白砂浅溪 | 左岸卵石堆与右下近景石 |
-| `blackwater.jpg` | 琥珀黑水 | 扬起的卷叶、落叶与棕榈叶柄 |
+| Input | Runtime format |
+| --- | --- |
+| `habitat.jpg`, `riverbank.jpg`, `blackwater.jpg` | 1024 × 600 little-endian RGB565, with dithering. Each foreground mask uses one bit per pixel, most significant bit first. |
+| Six transparent fish PNGs | SHL3 atlas. Each species has a 256-color RGB565 palette, 11 views and 8 tail phases. Each cropped frame stores palette indices and four-bit alpha. |
+| `life/*.png` | Small native sprites for shrimp, snails and rooted plants. |
 
-安装 Pillow 后，从仓库根目录运行 `python3 assets/pack_habitat.py`，即可从 JPEG 和脚本中的轮廓重建三组水景文件。每行从左到右排列。`.rgb565` 每个像素占两个字节，低字节在前，使用有序抖动以保留水体渐变。`-mask.bin` 每像素一位，每行 128 字节，左侧像素对应高位；置位处会遮住游到后方的鱼。
+To replace a fish, supply a transparent right-facing side view and keep the species order in `tools/pack_fish.py` and `components/shoal_core/shoal_catalog.h` aligned. Update its viewer thumbnail and field guide entry. For a new background, trace the foreground geometry in `pack_habitat.py` so fish can swim behind it.
 
-## 鱼体
-
-六张侧面 PNG 是为 ESP-Shoal 生成的独立 AI 美术素材。文件名与物种、体宽的对应关系见 `tools/pack_fish.py` 的 `SPECIES`。生成器将纹理铺在弯曲的双侧鱼身上，每个鱼种生成 11 个观察角度和 8 个摆尾相位，每帧裁切、使用本物种的 RGB565 调色板，并按每像素 4 位打包透明度。SHL3 格式在载入时检查目录、帧边界与总长度。
-
-编辑素材后，在 Python 虚拟环境安装 Pillow 和 NumPy，再从仓库根目录运行：
+From the repository root, inside a Python virtual environment:
 
 ```sh
 python -m pip install pillow numpy
 python tools/pack_fish.py
 python assets/pack_habitat.py
+python tools/pack_life.py
 ```
-
-鱼缸使用固定机位。新鱼的轮廓应完整、背景透明、头朝右。替换同一槽位的物种时，还应更新桌面物种手记里的名字、描述和小图。新增槽位时，按相同顺序同步生成器、`SHOAL_SPECIES` 和群落映射。插画表现的是观赏效果，物种的人工习性参数可按需要调整。
-
-在项目贡献者拥有的权利范围内，本目录的原创素材与生成脚本随仓库采用 Apache-2.0。项目未打包第三方图库素材。

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "shoal.h"
+#include "shoal_catalog.h"
 #include <math.h>
 #include <string.h>
 
@@ -30,22 +30,10 @@ static float angle_error(float to, float from)
     return d;
 }
 
-static bool bottom_fish(int species) { return species == 1 || species == 5; }
-
-// Rows are community, neon, cherry, harlequin, honey, bronze and panda exhibits.
-static const uint8_t community[] = {0, 3, 2, 0, 5, 4, 3, 2};
-static int species_for(int stock, unsigned i, unsigned count)
+static int species_for(int stock, unsigned index, unsigned population)
 {
-    if (!stock)
-        return i + 1 == count ? 1 : community[i % 8];
-    if (stock >= 5 && i % 2 == 0)
-        return stock == 5 ? 1 : 5;
-    if (i + 1 == count)
-        return stock % 2 ? 5 : 1;
-    const int middle[] = {0, 0, 2, 3, 4, 3, 0};
-    if (stock == 4 && i % 3)
-        return 3;
-    return middle[stock];
+    const ShoalStock *preset = &shoal_stocks[stock];
+    return index + 1 == population ? preset->bottom : preset->members[index % preset->member_count];
 }
 
 void shoal_cycle_scene(Shoal *s) { s->scene = (s->scene + 1) % SHOAL_SCENES; }
@@ -56,12 +44,13 @@ void shoal_cycle_stock(Shoal *s)
     for (unsigned i = 0; i < s->count; ++i) {
         ShoalFish *f = &s->fish[i];
         int species = species_for(s->stock, i, s->count);
-        if (bottom_fish(species) != bottom_fish(f->species))
-            f->y = bottom_fish(species) ? 475 + 23 * random_unit(s) : 156 + 90 * random_unit(s);
+        if (shoal_species[species].bottom != shoal_species[f->species].bottom)
+            f->y = shoal_species[species].bottom ? 475 + 23 * random_unit(s)
+                                                 : 156 + 90 * random_unit(s);
         f->species = species;
-        f->size = bottom_fish(species) ? 1.10f
-                  : species == 4       ? 1.14f
-                                       : .71f + .19f * f->temperament;
+        f->size = shoal_species[species].bottom ? 1.10f
+                  : species == HONEY            ? 1.14f
+                                                : .71f + .19f * f->temperament;
         f->next_goal = 0;
     }
 }
@@ -85,6 +74,7 @@ void shoal_startle(Shoal *s, int x, int y)
     s->scare_x = limit(x, 0, 1023);
     s->scare_y = limit(y, 0, 599);
     s->scare_age = 0;
+    shoal_life_startle(&s->life, x, y);
     s->ripple_x = s->scare_x;
     s->ripple_y = s->scare_y;
     s->ripple_age = 0;
@@ -114,6 +104,7 @@ void shoal_init(Shoal *s, uint32_t seed, const ShoalConfig *config)
 {
     memset(s, 0, sizeof(*s));
     s->rng = seed ? seed : 1;
+    shoal_life_init(&s->life, s->rng);
     s->config = config ? *config : shoal_default_config;
     s->config.school_size = (int)limit(s->config.school_size, 1, SHOAL_MAX_FISH - 1);
     s->config.cruise_speed = limit(s->config.cruise_speed, 12, 100);
@@ -126,13 +117,13 @@ void shoal_init(Shoal *s, uint32_t seed, const ShoalConfig *config)
     for (unsigned i = 0; i < s->count; ++i) {
         ShoalFish *f = &s->fish[i];
         f->species = species_for(0, i, s->count);
-        bool bottom = bottom_fish(f->species);
+        bool bottom = shoal_species[f->species].bottom;
         f->x = bottom ? 350 + 195 * random_unit(s) : 178 + random_unit(s) * 375;
         f->y = bottom ? 473 + 34 * random_unit(s) : 165 + random_unit(s) * 130;
         f->z = bottom ? 83 : -105 + random_unit(s) * 184;
         f->heading = bottom ? 2.9f : -.45f + random_unit(s) * .95f;
         f->phase = TAU_F * random_unit(s);
-        f->size = bottom ? 1.12f : f->species == 4 ? 1.14f : .66f + .24f * random_unit(s);
+        f->size = bottom ? 1.12f : f->species == HONEY ? 1.14f : .66f + .24f * random_unit(s);
         f->temperament = random_unit(s);
         f->speed = 26 + 19 * random_unit(s);
         f->goal_x = f->x;
@@ -148,6 +139,7 @@ void shoal_feed(Shoal *s, int x, int y)
     s->ripple_x = x;
     s->ripple_y = y;
     s->ripple_age = 0;
+    y = (int)limit(y, 18, 518);
     int spawned = 0;
     for (int i = 0; i < SHOAL_MAX_FOOD && spawned < 4; ++i) {
         if (s->food[i].active)
@@ -160,11 +152,19 @@ void shoal_feed(Shoal *s, int x, int y)
     }
 }
 
+static void eat(Shoal *world, ShoalFood *pellet)
+{
+    pellet->active = 0;
+    ++world->meals;
+    if (world->mode == 2 && world->challenge_left > 0 && world->challenge_meals < 8)
+        ++world->challenge_meals;
+}
+
 static void move_fish(Shoal *s, unsigned i, float dt)
 {
     ShoalFish *f = &s->fish[i];
     double t = s->time;
-    bool bottom = bottom_fish(f->species);
+    bool bottom = shoal_species[f->species].bottom;
     if (t >= f->next_goal) {
         f->next_goal = t + 1.8f + 4 * random_unit(s);
         if (bottom) {
@@ -187,10 +187,7 @@ static void move_fish(Shoal *s, unsigned i, float dt)
     else
         speed *= .94f + .17f * sinf(.95f * t + 7 * f->temperament);
 
-    if (f->species == 4)
-        speed *= .63f;
-    if (f->species == 2)
-        speed *= 1.12f;
+    speed *= shoal_species[f->species].cruise_factor;
     float best = bottom ? 205.f * 205.f : 420.f * 420.f;
     int food_index = -1;
     for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
@@ -214,19 +211,16 @@ static void move_fish(Shoal *s, unsigned i, float dt)
         float mouth = f->size * 38;
         float mx = dx - mouth * cosf(f->heading), mz = dz - mouth * sinf(f->heading);
         if (mx * mx + mz * mz + dy * dy < 24 * 24 || best < 13 * 13) {
-            p->active = 0;
-            ++s->meals;
-            if (s->mode == 2 && s->challenge_left > 0 && s->challenge_meals < 8)
-                ++s->challenge_meals;
+            eat(s, p);
         }
     }
     float inv = 1 / fmaxf(1, sqrtf(dx * dx + dy * dy + dz * dz));
     dx *= inv;
     dy *= inv;
     dz *= inv;
-    if (!bottom && f->species != 4) {
+    if (shoal_species[f->species].schooling) {
         for (unsigned j = 0; j < s->count; ++j) {
-            if (j == i || bottom_fish(s->fish[j].species))
+            if (j == i || shoal_species[s->fish[j].species].bottom)
                 continue;
             const ShoalFish *n = &s->fish[j];
             float ax = f->x - n->x, ay = f->y - n->y, az = f->z - n->z;
@@ -295,6 +289,7 @@ void shoal_step(Shoal *s, float dt)
         s->school_z = (random_unit(s) - .5f) * 205;
         s->next_school_goal = s->time + 7 + random_unit(s) * 6;
     }
+    const ShoalFood *lowest = NULL;
     for (int j = 0; j < SHOAL_MAX_FOOD; ++j) {
         ShoalFood *p = &s->food[j];
         if (!p->active)
@@ -304,7 +299,13 @@ void shoal_step(Shoal *s, float dt)
         p->y = fminf(518, p->y + dt * (10.f + j % 4));
         if (p->age > 40)
             p->active = 0;
+        else if (shoal_life_graze(&s->life, (int)p->x, (int)(p->y + .12f * p->z)))
+            eat(s, p);
+        else if (!lowest || p->y > lowest->y)
+            lowest = p;
     }
+    shoal_life_step(&s->life, dt, s->scene, lowest ? lowest->x : 0,
+                    lowest ? lowest->y + .12f * lowest->z : 0, lowest != NULL);
     for (unsigned i = 0; i < s->count; ++i)
         move_fish(s, i, dt);
 }
