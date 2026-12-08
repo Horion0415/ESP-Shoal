@@ -24,4 +24,4 @@ python tools/pack_fauna.py
 python tools/pack_water.py
 ```
 
-To compare a pack without replacing the stock files, copy the three `.rgb565` plates, three matching `*-mask.bin` files and `fish-atlas.bin` to one directory. Run `python3 simulator/run.py --assets-dir PATH` from the repository root. Leaf cutouts, lighting masks and small wildlife sprites are compiled into the backend. Rebuild those when changing a habitat layout. Stock board firmware reads its assets from flash.
+To compare a pack without replacing the stock files, copy the three `.rgb565` plates, three matching `*-mask.bin` files and `fish-atlas.bin` to one directory. Run `python3 simulator/run.py --assets-dir PATH` from the repository root. Leaf cutouts, lighting masks and small wildlife sprites are compiled into the backend. Rebuild those when changing a habitat layout. Stock board firmware reads its assets from flash. A custom SD-backed board port can preload an atlas or active habitat into PSRAM and supply the buffers through `ShoalAssets`.

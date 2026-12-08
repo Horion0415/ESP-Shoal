@@ -4,7 +4,7 @@ A **1024 × 600** freshwater aquarium for ESP32-S31, ESP32-P4 and the ESP-GSP de
 
 ![ESP-Shoal desktop aquarium](docs/preview.jpg)
 
-[Watch the 26-second simulator recording of courtship, young fish and a river visitor](docs/aquarium.mp4).
+[Feeding close-ups in slow motion (14 s)](docs/feeding.mp4) · [Courtship, fry and a river visitor (26 s)](docs/aquarium.mp4)
 
 ## Run the simulator
 
@@ -70,15 +70,15 @@ The S31 defaults to triple-buffered partition rendering and a 36 MHz RGB pixel c
 
 ### Measured frame rates
 
-Measurements use the stock 1024 × 600 aquarium and a 60 FPS target. Board readings use 10-second windows during feeding, brood development and a circuit through all three habitats.
+The stock aquarium runs at 1024 × 600 with a 60 FPS target. Each board ran eleven 10-second windows across three habitats, including repeated feeding and a shark encounter.
 
-| Platform | Measured FPS | Measurement |
+| Platform | Measured FPS | Workload |
 | --- | ---: | --- |
-| GSP desktop simulator | 58.97 | 500 consecutive GSPF frames received on localhost in the mixed driftwood tank |
-| ESP32-P4 | 54.66–59.86 | Mixed driftwood ran at 59.53–59.71. Two nine-fish windows ran at 59.43–59.66. The river visit with the shark reached 54.66. |
-| ESP32-S31 | 42.08–42.26 | Two nine-fish windows ran at 42.18–42.19 with the 36 MHz RGB clock. The 95th-percentile frame interval was 24 ms in every window. |
+| GSP desktop simulator | 56.53–56.92 | Three sets of 500 consecutive frames received on localhost in mixed driftwood. No gaps in the frame sequence. |
+| ESP32-P4 | 53.08–59.92 | Dense driftwood feeding ran at 59.46–59.82. The two river windows with the shark ran at 54.16 and 53.08. |
+| ESP32-S31 | 42.08–42.26 | Dense driftwood feeding ran at 42.18–42.19. The 95th-percentile frame interval was 24 ms in all eleven windows. |
 
-These figures measure software throughput. The S31 panel scans at approximately 42.2 Hz, measured at its VSYNC pin. Optical FPS was not measured.
+Board FPS counts completed GSP frames. S31 VSYNC measured 42.09–42.28 Hz at the pin, with zero reported underruns. Optical FPS was not measured.
 
 ## Make it yours
 
@@ -100,7 +100,7 @@ python3 simulator/run.py --scenario simulator/scenarios/feeding.json --report-di
 | Artwork | [Asset guide](assets/README.md) |
 | New display or input hardware | [LCD adapter](main/shoal_display.c) and [touch driver](main/shoal_touch.c) |
 
-When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 166 KiB free on S31 and 178 KiB on P4.
+When adding art, check the free space reported by `idf.py build`. With the stock assets, the shipped [factory partition](partitions.csv) has about 156 KiB free on S31 and 169 KiB on P4.
 
 Both frontends compile [the same GSP scene](scenes/aquarium.json). Each advances the world at 60 fixed steps per second and redraws changed areas. The browser displays GSPF frames and forwards pointer input. The [session launcher](simulator/gsp_session.py) can run other native GSP backends with the official viewer.
 
