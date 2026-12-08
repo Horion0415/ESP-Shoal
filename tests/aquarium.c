@@ -141,6 +141,8 @@ static void check_ecology(const ShoalAssets *assets, uint16_t *frame, uint16_t *
     ShoalDamage history = {0};
     ShoalRect dirty[SHOAL_DAMAGE_MAX];
     unsigned seen = 0;
+    float peak_brush = 0;
+    bool checked_away = false;
     for (unsigned tick = 0; tick < 60*150 && w.count == 7; ++tick) {
         if (tick%180 == 0 && w.ecology.nurseries[0].stage == SHOAL_NEST_IDLE) {
             const ShoalFish *f = &w.fish[tick%360 ? 3 : 0];
@@ -148,6 +150,19 @@ static void check_ecology(const ShoalAssets *assets, uint16_t *frame, uint16_t *
         }
         shoal_step(&w, 1.f/60);
         seen |= 1u << w.ecology.nurseries[0].stage;
+        for (int i = 0; i < 3; ++i)
+            peak_brush = fmaxf(peak_brush, fabsf(w.life.brush[i]));
+        if (!checked_away && w.ecology.nurseries[0].stage == SHOAL_NEST_EGGS) {
+            Shoal away = w;
+            shoal_cycle_scene(&away);
+            for (int i = 0; i < 60*50; ++i)
+                shoal_step(&away, 1.f/60);
+            CHECK(away.count == 7 && away.ecology.nurseries[0].stage == SHOAL_NEST_FRY);
+            shoal_cycle_scene(&away);
+            shoal_cycle_scene(&away);
+            CHECK(away.ecology.nurseries[away.scene].stage == SHOAL_NEST_FRY);
+            checked_away = true;
+        }
         if (tick%24 == 0) {
             unsigned count = shoal_damage_update(&history, &w, assets, dirty);
             for (unsigned i = 0; i < count; ++i) {
@@ -160,7 +175,15 @@ static void check_ecology(const ShoalAssets *assets, uint16_t *frame, uint16_t *
         }
     }
     CHECK(seen == (1u << (SHOAL_NEST_FRY+1))-1 && w.count == 9 && w.ecology.sifts > 0);
+    CHECK(checked_away && peak_brush > 2.f);
     CHECK(w.ecology.nurseries[0].resident_count == 2 && w.fish[7].size < .35f);
+    int root_x, root_y;
+    shoal_life_root(0, 0, &root_x, &root_y);
+    float bend = w.life.brush[0];
+    shoal_life_brush(&w.life, root_x, root_y - 32, 120, 54, .05f);
+    CHECK(w.life.brush[0] == bend);
+    shoal_life_brush(&w.life, root_x, root_y - 32, -22, 54, .05f);
+    CHECK(w.life.brush[0] > bend);
     shoal_cycle_scene(&w);
     CHECK(w.count == 7 && w.fauna.shark_age < 0);
     shoal_cycle_mode(&w);
@@ -178,6 +201,12 @@ static void check_ecology(const ShoalAssets *assets, uint16_t *frame, uint16_t *
     shoal_cycle_stock(&w);
     shoal_cycle_stock(&w);
     CHECK(w.fish[7].species == 0 && w.fish[8].species == 0);
+    for (int i = 0; i < 3; ++i) shoal_cycle_stock(&w);
+    CHECK(w.fish[6].albino && !w.fish[7].albino);
+    shoal_render(&w, assets, frame, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+    w.fish[6].albino = false;
+    shoal_render(&w, assets, retained, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+    CHECK(memcmp(frame, retained, bytes) != 0);
 
     // A full school cannot allocate a brood. A single sex cannot start courtship.
     ShoalConfig full = {.school_size = SHOAL_MAX_FISH - 1, .cruise_speed = 49};

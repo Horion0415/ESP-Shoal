@@ -15,4 +15,5 @@ float shoal_substrate_height(int scene, float x, float z);
 void shoal_ecology_sift(Shoal *world, const ShoalFish *fish, float mouth_x, float screen_y);
 void shoal_ecology_footprints(const Shoal *world, ShoalFootprint out[SHOAL_ECO_OBJECTS]);
 void shoal_ecology_draw(const Shoal *world, uint16_t *pixels, int stride, int x, int y, int w, int h);
+bool shoal_ecology_announces_recruits(const ShoalNursery *nursery);
 const char *shoal_ecology_label(ShoalNestStage stage);

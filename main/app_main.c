@@ -100,8 +100,8 @@ static void process_line(const char *line)
         } else {
             shoal_cycle_mode(&world);
         }
-        ESP_LOGI(TAG, "change command=%s scene=%d stock=%d mode=%d", line,
-                 (int)world.scene, (int)world.stock, (int)world.mode);
+        ESP_LOGI(TAG, "change command=%s scene=%d stock=%d mode=%d albino=%d", line,
+                 world.scene, world.stock, world.mode, world.fish[world.config.school_size].albino);
         return;
     }
     bool startle = !strncmp(line, "startle", 7);

@@ -28,7 +28,7 @@ extern const ShoalConfig shoal_default_config;
 typedef struct {
     float x, y, z, heading, lift, speed, phase, size, temperament;
     float turn_rate, view_width;
-    bool female;
+    bool female, albino;
     double next_goal;
     float goal_x, goal_y, goal_z;
     int species;

@@ -13,6 +13,11 @@ static void nest_site(int scene, int *x, int *y)
     *y -= 35;
 }
 
+bool shoal_ecology_announces_recruits(const ShoalNursery *nursery)
+{
+    return nursery->stage == SHOAL_NEST_IDLE && nursery->resident_count > 0 && nursery->cooldown >= 49.f;
+}
+
 const char *shoal_ecology_label(ShoalNestStage stage)
 {
     static const char *const names[] = {"", "COURTING", "EGGS", "LARVAE", "FRY"};
@@ -237,8 +242,8 @@ void shoal_ecology_footprints(const Shoal *w, ShoalFootprint out[SHOAL_ECO_OBJEC
     if (w->ecology.sifts && w->ecology.sand_age < 1.1f)
         out[1] = (ShoalFootprint){(int)w->ecology.sand_x - 21, (int)w->ecology.sand_y - 16, 43, 20,
                                   (unsigned)(w->ecology.sand_age * 24)};
-    if (n->stage != SHOAL_NEST_IDLE)
-        out[2] = (ShoalFootprint){418, 8, 98, 37, (unsigned)n->stage};
+    if (n->stage != SHOAL_NEST_IDLE || shoal_ecology_announces_recruits(n))
+        out[2] = (ShoalFootprint){418, 8, 98, 37, (unsigned)n->stage | (w->count << 4)};
 }
 
 void shoal_ecology_draw(const Shoal *w, uint16_t *out, int stride, int x, int y, int width, int h)

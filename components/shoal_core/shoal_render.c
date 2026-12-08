@@ -108,6 +108,14 @@ static FishProjection project_fish(const ShoalFish *f, const ShoalAssets *assets
                             .index = index, .rect = {left, start, right - left, end - start}};
 }
 
+// The bronze cory's pale morph reuses its body geometry and underlying shading.
+static const uint16_t albino_shades[32] = {
+    0x5125, 0x5946, 0x6186, 0x71c7, 0x7a08, 0x8248, 0x8a89, 0x92ca,
+    0xa30b, 0xab4c, 0xabad, 0xb3ee, 0xbc2f, 0xbc70, 0xc4b1, 0xc4d1,
+    0xcd12, 0xd553, 0xd573, 0xddb4, 0xddd4, 0xe5f5, 0xe615, 0xe656,
+    0xee77, 0xeeb7, 0xf6d8, 0xf6f8, 0xf719, 0xff5a, 0xff7a, 0xff9b,
+};
+
 static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, int scene)
 {
     FishProjection pose = project_fish(f, assets, c);
@@ -156,6 +164,10 @@ static void draw_fish(const ShoalFish *f, const ShoalAssets *assets, Clip *c, in
                     continue;
                 const uint8_t *rgb = palette + 2 * indices[n];
                 unsigned color = rgb[0] | (unsigned)rgb[1] << 8;
+                if (f->albino) {
+                    unsigned light = 2*(color >> 11) + 2*((color >> 5) & 63) + (color & 31);
+                    color = albino_shades[light / 7];
+                }
                 if (scene == 2) {
                     unsigned green = (color >> 5) & 63, blue = color & 31;
                     color = (color & 0xf800) | ((green * 14 / 16) << 5) | (blue * 11 / 16);
@@ -215,9 +227,20 @@ static void controls(const Shoal *s, Clip *c)
     badge(c, 12, 94, scenes[s->scene], 0xe752);
     badge(c, 112, 93, shoal_stocks[s->stock].name, 0xe752);
     badge(c, 211, 97, modes[s->mode], 0xf653);
-    ShoalNestStage stage = s->ecology.nurseries[s->scene].stage;
-    if (stage != SHOAL_NEST_IDLE)
-        badge(c, 418, 98, shoal_ecology_label(stage), 0xdeec);
+    const ShoalNursery *nursery = &s->ecology.nurseries[s->scene];
+    if (nursery->stage != SHOAL_NEST_IDLE) {
+        badge(c, 418, 98, shoal_ecology_label(nursery->stage), 0xdeec);
+    } else if (shoal_ecology_announces_recruits(nursery)) {
+        char size[] = "SCHOOL 00";
+        if (s->count >= 10) {
+            size[7] = '0' + s->count / 10;
+            size[8] = '0' + s->count % 10;
+        } else {
+            size[7] = '0' + s->count;
+            size[8] = '\0';
+        }
+        badge(c, 418, 98, size, 0xdeec);
+    }
     if (s->mode == 2) {
         char score[] = "0/8 00S";
         int seconds = (int)ceilf(s->challenge_left);

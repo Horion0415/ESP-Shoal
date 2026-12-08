@@ -71,6 +71,9 @@ void shoal_cycle_stock(Shoal *s)
             f->y = shoal_species[species].bottom ? 475 + 23 * random_unit(s)
                                                  : 156 + 90 * random_unit(s);
         f->species = species;
+        // A new bronze stock can include the pale aquarium morph.
+        f->albino = i + 1 == base_count && shoal_stocks[s->stock].members[0] == BRONZE_CORY &&
+                    (s->ecology.nurseries[s->scene].resident_count || random_unit(s) < 1.f / 16);
         f->female = (seen[species]++ % 2) == 0;
         f->size = shoal_species[species].bottom ? 1.10f
                   : species == HONEY            ? 1.14f
