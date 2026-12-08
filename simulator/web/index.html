@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#132923" />
-    <title>栖流 · ESP-Shoal</title>
+    <title>栖流 Studio · ESP-Shoal v2</title>
     <link rel="icon" type="image/png" href="tetra.png" />
     <link rel="stylesheet" href="aquarium.css" />
     <script type="module" src="aquarium.js"></script>
@@ -12,178 +12,414 @@
   <body>
     <header class="mast">
       <a class="brand" href="./" aria-label="栖流首页"
-        ><span class="logo" aria-hidden="true">≋</span> ESP-Shoal</a
-      ><span class="status" role="status"
-        ><i></i><span id="connection">连接模拟器中</span></span
+        ><span class="logo" aria-hidden="true">≋</span> ESP-Shoal
+        <em class="ver">Studio v2</em></a
       >
+      <div class="mast-right">
+        <span class="telemetry-pill" id="perf-pill" title="C 渲染耗时与 GSP 局部脏面积"></span>
+        <span class="status" role="status"
+          ><i></i><span id="connection">连接模拟器中</span></span
+        >
+      </div>
     </header>
     <main>
       <div class="heading">
         <div>
-          <p class="eyebrow" lang="en">FRESHWATER AQUARIUM</p>
-          <h1>栖流<span>淡水生态缸</span></h1>
+          <p class="eyebrow" lang="en">BIOMIMETIC AQUARIUM · GSP SIMULATOR &amp; DIY STUDIO</p>
+          <h1>栖流<span>淡水与珊瑚礁生态缸</span></h1>
         </div>
-        <button id="field" aria-expanded="false" aria-controls="guide">
-          物种手记 <span aria-hidden="true">↗</span>
-        </button>
+        <div class="head-btns">
+          <button id="toggle-studio" aria-expanded="true" aria-controls="studio">
+            Studio 工作台 ▾
+          </button>
+          <button id="field" aria-expanded="false" aria-controls="guide">
+            物种手记 <span aria-hidden="true">↗</span>
+          </button>
+        </div>
       </div>
+
       <section class="exhibit" id="exhibit" aria-label="可互动水族箱">
         <canvas
           id="tank"
           width="1024"
           height="600"
           tabindex="0"
-          aria-label="水草缸。点击水中与鱼群互动，按回车在中央互动。左上三键切换造景、鱼群和玩法。"
+          aria-label="生态鱼缸。轻点投喂或敲击，按住拖动滑玻璃引鱼。"
         ></canvas>
-        <canvas id="detail" width="270" height="180" hidden aria-label="观察镜，显示所指水域的三倍细节"></canvas>
+        <canvas id="dirty-overlay" width="1024" height="600" hidden aria-hidden="true"></canvas>
+        <canvas id="detail" width="270" height="180" hidden aria-label="跟踪观察镜"></canvas>
         <div class="glass">
-          <span class="resolution" title="画布分辨率与浏览器收到的 GSP 帧率">1024 × 600<span id="frame-rate"></span></span
-          ><button id="lens" aria-pressed="false" aria-controls="detail" title="放大指向的水域">3× 观察镜</button
-          ><button id="focus" title="切换全屏" aria-label="切换全屏">
+          <span class="resolution" title="画布分辨率与实测 GSP 帧率"
+            >1024 × 600<span id="frame-rate"></span
+          ></span>
+          <button id="lens" aria-pressed="false" aria-controls="detail" title="放大指向水域或追踪锁定鱼">
+            3× 观察镜
+          </button>
+          <button id="dirty-btn" aria-pressed="false" title="显示实时 GSP 脏矩形热力图">
+            脏矩形
+          </button>
+          <button id="clean-btn" aria-pressed="false" title="隐藏缸内 HUD 纯净展示">
+            纯净
+          </button>
+          <button id="snap-btn" title="保存当前原生 1024×600 PNG 截图">截图</button>
+          <button id="focus" title="切换全屏" aria-label="切换全屏">
             <span class="fullscreen-icon" aria-hidden="true"></span>
           </button>
         </div>
       </section>
+
       <div class="desk">
         <div class="settings">
-          <button data-control="50" title="沉木溪谷、河石浅滩、琥珀黑水">
-            换造景</button
-          ><button data-control="150" title="轮换混养和六种主题鱼群">
-            换鱼群</button
-          ><button data-control="250" title="投喂、敲击、45 秒觅食挑战">
-            换玩法
+          <button data-control="50" title="切换造景（含全新热带珊瑚礁缸）">换造景</button>
+          <button data-control="150" title="轮换主题鱼群">换鱼群</button>
+          <button data-control="250" title="投喂、敲击、45 秒觅食挑战">换玩法</button>
+          <button id="btn-visitor" disabled title="召唤当前水域稀有访客（牛鲨/蓝点鳐鱼）">
+            召唤访客
+          </button>
+          <button id="btn-breed" disabled title="触发可繁殖鱼种立刻进入求偶产卵">
+            触发繁殖
           </button>
         </div>
         <div class="actions">
-          <time id="elapsed">00:00</time
-          ><button id="feed" disabled>水中互动 <span>＋</span></button>
+          <time id="elapsed">00:00</time>
+          <button id="feed" disabled>水中投喂 <span>＋</span></button>
         </div>
       </div>
+
       <p class="instructions">
-        轻点水中互动。<strong>FEED</strong> 投喂，<strong>KNOCK</strong>
-        轻敲玻璃，<strong>FORAGE</strong> 在 45 秒内让鱼群吃到 8 粒饵料。
+        轻点水中互动，<strong>按住并拖动手指/鼠标</strong>可吸引好奇鱼群贴玻璃跟随！支持
+        <strong>4 种饵料</strong>、<strong>昼夜光照</strong>、<strong>气石气泡</strong>、<strong>自由配鱼</strong>与
+        <strong>SD 卡一键导出</strong>。
       </p>
+
+      <section id="studio" class="studio" aria-label="ESP-Shoal Studio 工作台">
+        <nav class="studio-tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-tab="eco">造景与光影</button>
+          <button role="tab" aria-selected="false" data-tab="compose">自由配鱼 (14种)</button>
+          <button role="tab" aria-selected="false" data-tab="debug">慢放与性能剖析</button>
+          <button role="tab" aria-selected="false" data-tab="diy">SD 卡与 DIY 导出</button>
+        </nav>
+
+        <div class="studio-pane" data-pane="eco">
+          <div class="ctrl-grid">
+            <div class="ctrl-card">
+              <label>栖息地造景</label>
+              <div class="pill-row" id="habitat-pills"></div>
+            </div>
+            <div class="ctrl-card">
+              <label>预设鱼群组合</label>
+              <div class="pill-row" id="stock-pills"></div>
+            </div>
+            <div class="ctrl-card">
+              <label>饵料类型 (影响不同水层与生物偏好)</label>
+              <div class="pill-row" id="food-pills">
+                <button data-food="0">缓沉颗粒</button>
+                <button data-food="1">浮性薄片</button>
+                <button data-food="2">沉底藻片</button>
+                <button data-food="3">活丰年虾</button>
+              </div>
+            </div>
+            <div class="ctrl-card">
+              <label>昼夜光照节律 <span id="day-label">DAY</span></label>
+              <div class="pill-row" id="light-pills">
+                <button data-light="0">自动循环</button>
+                <button data-light="1">晨光</button>
+                <button data-light="2">水草灯</button>
+                <button data-light="3">黄昏</button>
+                <button data-light="4">蓝月夜灯</button>
+              </div>
+              <input id="day-slider" type="range" min="0" max="100" value="25" />
+            </div>
+            <div class="ctrl-card">
+              <label>生态与水流控制</label>
+              <div class="toggle-row">
+                <button id="tog-diffuser" class="tog">气石气泡: 开</button>
+                <button id="tog-algae" class="tog">玻璃微藻闭环: 关</button>
+              </div>
+              <div class="slider-row">
+                <span>水流强度</span>
+                <input id="cur-slider" type="range" min="0" max="200" value="100" />
+                <span id="cur-val">1.0×</span>
+              </div>
+            </div>
+            <div class="ctrl-card">
+              <label>实时生态状态</label>
+              <div class="stat-chips" id="eco-stats">等待连接...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="studio-pane" data-pane="compose" hidden>
+          <div class="compose-layout">
+            <div>
+              <label>点击物种放入当前鱼缸（最多 24 条）</label>
+              <div class="species-grid" id="species-picker"></div>
+            </div>
+            <div>
+              <label>缸内活体列表（点击追踪可锁定观察镜）</label>
+              <div class="fish-roster" id="fish-roster"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="studio-pane" data-pane="debug" hidden>
+          <div class="ctrl-grid">
+            <div class="ctrl-card">
+              <label>时间轴与逐帧检视（细看鱼转身、脊柱弯曲与张口）</label>
+              <div class="pill-row">
+                <button id="btn-pause">暂停</button>
+                <button id="btn-step">+1 帧</button>
+                <button id="btn-step5">+5 帧</button>
+                <button data-speed="0.25">0.25×</button>
+                <button data-speed="0.5">0.5×</button>
+                <button data-speed="1" class="active">1×</button>
+                <button data-speed="2">2×</button>
+                <button data-speed="4">4×</button>
+              </div>
+            </div>
+            <div class="ctrl-card">
+              <label>渲染与空间调试叠层</label>
+              <div class="pill-row" id="dbg-pills">
+                <button data-dbg="1">深度遮挡层</button>
+                <button data-dbg="2">底砂轮廓线</button>
+                <button data-dbg="4">鱼体矢量/中心</button>
+              </div>
+              <div class="slider-row" style="margin-top: 10px">
+                <span>观察镜倍率</span>
+                <button id="lens-3x" class="mini active">3×</button>
+                <button id="lens-5x" class="mini">5×</button>
+                <button id="lens-unlock" class="mini">解除鱼追踪</button>
+              </div>
+            </div>
+            <div class="ctrl-card wide">
+              <label>双板实时渲染预算诊断（P4 60FPS / S31 42Hz+ 参考）</label>
+              <div class="budget-bars">
+                <div class="bar-item">
+                  <span>Host 渲染耗时</span>
+                  <div class="bar-track"><div id="bar-draw" class="bar-fill"></div></div>
+                  <strong id="val-draw">-- ms</strong>
+                </div>
+                <div class="bar-item">
+                  <span>单帧 GSP 脏面积占比</span>
+                  <div class="bar-track"><div id="bar-dirty" class="bar-fill"></div></div>
+                  <strong id="val-dirty">-- %</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="studio-pane" data-pane="diy" hidden>
+          <div class="ctrl-grid">
+            <div class="ctrl-card">
+              <label>生态持久化与热重载</label>
+              <div class="pill-row">
+                <button id="btn-save">保存鱼缸存档</button>
+                <button id="btn-load">恢复鱼缸存档</button>
+                <button id="btn-reload">热重载素材包</button>
+              </div>
+              <p class="small-note" id="pack-summary">正在读取资源包信息...</p>
+            </div>
+            <div class="ctrl-card wide">
+              <label>一键导出 P4 / S31 SD 卡资源包（拷入 FAT32 根目录 <code>/shoal</code>）</label>
+              <div class="export-row">
+                <input
+                  id="sd-target"
+                  type="text"
+                  placeholder="留空导出到 exports/sdcard/shoal，或填入已挂载 SD 卡路径如 /media/user/SD/shoal"
+                />
+                <button id="btn-export-sd" class="primary">导出 SD 卡资源包</button>
+              </div>
+              <p class="small-note" id="export-result">
+                修改素材后运行 <code>tools/pack_shoal.py</code>，点击热重载即可免重启预览，满意后一键导出到 SD 卡，插板即生效无需重烧固件。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section id="guide" hidden aria-label="物种手记">
         <article>
-          <img src="tetra.png" alt="红绿灯鱼侧面" />
+          <img src="discus.png" alt="七彩神仙鱼" />
           <div>
-            <small>NEON TETRA</small>
+            <small>RED TURQUOISE DISCUS · FRESHWATER</small>
+            <h2>七彩神仙鱼</h2>
+            <p>淡水观赏鱼之王。圆盘状身躯缀满电光绿松石波纹，中层缓游巡逻，支持求偶繁殖。</p>
+          </div>
+        </article>
+        <article>
+          <img src="angelfish.png" alt="埃及神仙鱼" />
+          <div>
+            <small>ALTUM ANGELFISH · FRESHWATER</small>
+            <h2>埃及神仙鱼</h2>
+            <p>高耸飘逸的背臀鳍与银珍珠光泽竖纹，姿态优雅从容，穿行于沉木与水草林之间。</p>
+          </div>
+        </article>
+        <article>
+          <img src="betta.png" alt="半月斗鱼" />
+          <div>
+            <small>HALFMOON BETTA · FRESHWATER</small>
+            <h2>半月斗鱼</h2>
+            <p>宝蓝与绯红交织的丝绸半月尾鳍，偏爱上层水域，偶发浮至水面换气吐泡。</p>
+          </div>
+        </article>
+        <article>
+          <img src="pleco.png" alt="黄金胡子异形" />
+          <div>
+            <small>GOLDEN BRISTLENOSE PLECO · FRESHWATER</small>
+            <h2>黄金胡子异形</h2>
+            <p>金黄蜂窝甲片与可爱口须，开启玻璃微藻生态后会主动巡游清理藻斑。</p>
+          </div>
+        </article>
+        <article>
+          <img src="clownfish.png" alt="公子小丑鱼" />
+          <div>
+            <small>OCELLARIS CLOWNFISH · CORAL REEF</small>
+            <h2>公子小丑鱼</h2>
+            <p>栖息在珊瑚礁缸的粉红奶嘴海葵旁，活泼钻入摇曳的触手间栖息，支持礁缸繁殖。</p>
+          </div>
+        </article>
+        <article>
+          <img src="blue-tang.png" alt="蓝吊" />
+          <div>
+            <small>REGAL BLUE TANG · CORAL REEF</small>
+            <h2>蓝吊</h2>
+            <p>电光宝蓝体色配标志性黑色调色盘纹与亮黄尾鳍，穿梭在珊瑚峡谷上中层。</p>
+          </div>
+        </article>
+        <article>
+          <img src="yellow-tang.png" alt="黄金吊" />
+          <div>
+            <small>HAWAIIAN YELLOW TANG · CORAL REEF</small>
+            <h2>黄金吊</h2>
+            <p>明亮柠檬黄体色在蓝绿礁石水中格外夺目，喜欢成对结伴巡游珊瑚礁。</p>
+          </div>
+        </article>
+        <article>
+          <img src="anthias.png" alt="海金鱼" />
+          <div>
+            <small>LYRETAIL ANTHIAS · CORAL REEF</small>
+            <h2>海金鱼</h2>
+            <p>珊瑚粉橙渐变的群游礁鱼，翡翠眼圈与琴尾在水面波光下闪烁金属光泽。</p>
+          </div>
+        </article>
+        <article>
+          <img src="jellyfish.png" alt="海月水母" />
+          <div>
+            <small>MOON JELLYFISH · CORAL REEF</small>
+            <h2>海月水母</h2>
+            <p>半透明微光伞盖随韵律舒张收缩，在珊瑚礁蓝月夜灯模式下散发梦幻生物微光。</p>
+          </div>
+        </article>
+        <article>
+          <img src="stingray.png" alt="蓝点鳐鱼" />
+          <div>
+            <small>BLUE-SPOTTED STINGRAY · REEF VISITOR</small>
+            <h2>蓝点鳐鱼</h2>
+            <p>珊瑚礁稀有访客。橄榄金体盘缀满电光蓝斑，在 REEF 场景 KNOCK 三连轻敲右上水面可召唤。</p>
+          </div>
+        </article>
+        <article>
+          <img src="anemone.png" alt="玫瑰奶嘴海葵" />
+          <div>
+            <small>ROSE BUBBLE-TIP ANEMONE · CORAL REEF</small>
+            <h2>玫瑰奶嘴海葵</h2>
+            <p>扎根在礁岩两侧随涌浪轻轻摇曳，是公子小丑鱼最钟爱的共生家园。</p>
+          </div>
+        </article>
+        <article>
+          <img src="tetra.png" alt="红绿灯鱼" />
+          <div>
+            <small>NEON TETRA · FRESHWATER</small>
             <h2>红绿灯鱼</h2>
-            <p>银蓝色纵带在转身时变窄。选混养或 NEON，用 FEED 分别喂到一雌一雄两条红绿灯，保持安静。顶栏会依次显示 COURTING（求偶）、EGGS（卵）、LARVAE（仔鱼）、FRY（幼鱼）。幼鱼留在出生场景。</p>
+            <p>银蓝纵带与鲜红腹纹，成群编队游动。雌雄进食后在水草旁求偶、产卵、孵化并入群。</p>
           </div>
         </article>
         <article>
-          <img src="cherry-barb.png" alt="樱桃灯侧面" />
+          <img src="cherry-barb.png" alt="樱桃灯" />
           <div>
-            <small>CHERRY BARB</small>
+            <small>CHERRY BARB · FRESHWATER</small>
             <h2>樱桃灯</h2>
-            <p>暖红鱼身带有一条暗色侧线，在混养场景里游速稍快。</p>
+            <p>暖红鱼身带暗色侧线，游姿灵动迅捷，在深绿草景中极具层次感。</p>
           </div>
         </article>
         <article>
-          <img src="harlequin.png" alt="三角灯侧面" />
+          <img src="harlequin.png" alt="三角灯" />
           <div>
-            <small>HARLEQUIN RASBORA</small>
+            <small>HARLEQUIN RASBORA · FRESHWATER</small>
             <h2>三角灯</h2>
-            <p>黑色楔形斑让它在鱼群交错时仍然容易辨认。</p>
+            <p>标志性黑色楔形尾斑，喜欢在中上层独立结群编队巡游。</p>
           </div>
         </article>
         <article>
-          <img src="honey-gourami.png" alt="蜜丽丽侧面" />
+          <img src="honey-gourami.png" alt="蜜丽丽" />
           <div>
-            <small>HONEY GOURAMI</small>
+            <small>HONEY GOURAMI · FRESHWATER</small>
             <h2>蜜丽丽</h2>
-            <p>金黄色、体形高，习惯缓游，群落里的其他鱼会从它身旁经过。</p>
+            <p>金黄温和的迷鳃鱼，从容缓游，偶尔游向水面呼吸空气并吐出微泡。</p>
           </div>
         </article>
         <article>
-          <img src="cory.png" alt="青铜鼠鱼侧面" />
+          <img src="cory.png" alt="青铜鼠鱼" />
           <div>
-            <small>BRONZE CORY</small>
+            <small>BRONZE CORY · FRESHWATER</small>
             <h2>青铜鼠鱼</h2>
-            <p>低头翻砂时会扬起细粒。在养出幼鱼的场景里换到 BRONZE，可遇见一尾浅粉色的白化青铜鼠。</p>
+            <p>贴底翻砂扬起柔和沙雾，偶尔疾冲水面换气。含稀有浅粉白化变异体彩蛋。</p>
           </div>
         </article>
         <article>
-          <img src="panda-cory.png" alt="熊猫鼠鱼侧面" />
+          <img src="panda-cory.png" alt="熊猫鼠鱼" />
           <div>
-            <small>PANDA CORY</small>
+            <small>PANDA CORY · FRESHWATER</small>
             <h2>熊猫鼠鱼</h2>
-            <p>辨认眼部和尾柄的黑斑，在浅色底砂上尤其明显。</p>
-          </div>
-        </article>
-        <article>
-          <img src="cherry-shrimp.png" alt="樱花虾" />
-          <div>
-            <small>CHERRY SHRIMP</small>
-            <h2>樱花虾</h2>
-            <p>
-              观察底床上的触须和小步移动。在虾附近投饵，它会趋近觅食；轻敲玻璃则会弹退。
-            </p>
-          </div>
-        </article>
-        <article>
-          <img src="horned-nerite.png" alt="角螺" />
-          <div>
-            <small>HORNED NERITE</small>
-            <h2>角螺</h2>
-            <p>
-              沿石面和底床缓慢爬行。隔一会儿再观察，可以看见它沿同一块硬景走过的距离。
-            </p>
-          </div>
-        </article>
-        <article>
-          <img src="ribbon-grass.png" alt="带状水草" />
-          <div>
-            <small>RIBBON GRASS</small>
-            <h2>带状水草</h2>
-            <p>叶片随水流轻摆，根部固定在底床。前景草叶会挡住游过的鱼。</p>
+            <p>眼罩与尾柄黑斑呆萌醒目，喜欢沉底藻片并在浅砂上留下清晰水底柔影。</p>
           </div>
         </article>
         <article>
           <img src="musk-turtle.png" alt="普通麝香龟" />
           <div>
-            <small>COMMON MUSK TURTLE</small>
+            <small>COMMON MUSK TURTLE · FRESHWATER</small>
             <h2>普通麝香龟</h2>
-            <p>脸侧有两道浅色条纹，转身时能看清背甲和交替划动的蹼足。在它身旁轻敲玻璃，它会迅速下潜，稍后浮回原来的水层。</p>
+            <p>多视角划水游动，周期性缓游水面换气，轻敲身旁会敏捷下潜。</p>
+          </div>
+        </article>
+        <article>
+          <img src="cherry-shrimp.png" alt="樱花虾" />
+          <div>
+            <small>CHERRY SHRIMP · BENTHIC</small>
+            <h2>樱花虾</h2>
+            <p>沿底床小步觅食落底饲料，受惊时敏捷弹尾倒退。</p>
           </div>
         </article>
         <article>
           <img src="bamboo-shrimp.png" alt="木纹虾" />
           <div>
-            <small>BAMBOO SHRIMP</small>
+            <small>BAMBOO SHRIMP · FRESHWATER</small>
             <h2>木纹虾</h2>
-            <p>守在水流经过的高处，把扇状摄食肢张开，再收向口边。</p>
+            <p>栖息在水流经过的沉木与岩顶，交替舒张扇状前肢滤食水中微粒。</p>
           </div>
         </article>
         <article>
-          <img src="trumpet-snail.png" alt="马来螺" />
+          <img src="horned-nerite.png" alt="角螺" />
           <div>
-            <small>MALAYSIAN TRUMPET SNAIL</small>
-            <h2>马来螺</h2>
-            <p>细长的螺壳像一座尖塔。顺着底床观察，可以看到触角探路和腹足推进。</p>
-          </div>
-        </article>
-        <article>
-          <img src="java-fern.png" alt="铁皇冠" />
-          <div>
-            <small>JAVA FERN</small>
-            <h2>铁皇冠</h2>
-            <p>根茎贴着沉木或岩面，宽长的绿色叶片迎着水流轻轻摆动。</p>
+            <small>HORNED NERITE &amp; TRUMPET SNAIL</small>
+            <h2>角螺 &amp; 马来螺</h2>
+            <p>顺着沉木、岩面与砂床缓慢爬行，默默维护鱼缸清洁。</p>
           </div>
         </article>
         <article>
           <img src="bull-shark.png" alt="牛鲨" />
           <div>
-            <small>BULL SHARK · ESTUARY</small>
+            <small>BULL SHARK · RIVER ESTUARY VISITOR</small>
             <h2>牛鲨</h2>
-            <p>白砂河岸通向野外河口，牛鲨偶尔从远处经过。在河岸选择 KNOCK，连续轻敲右上方水面三次，也能看到这位访客。</p>
+            <p>河口远景的稀有野生访客，在 RIVER 场景 KNOCK 三连轻敲右上水面可召唤。</p>
           </div>
         </article>
       </section>
+
       <footer>
-        <span>ESP-Shoal <b>/</b> GSP Simulator</span
-        ><a href="https://github.com/Horion0415/ESP-Shoal">项目仓库 ↗</a>
+        <span>ESP-Shoal v2 <b>/</b> Native ESP-GSP Studio</span>
+        <a href="https://github.com/Horion0415/ESP-Shoal">项目仓库 ↗</a>
       </footer>
     </main>
   </body>
