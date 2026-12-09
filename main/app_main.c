@@ -214,11 +214,11 @@ static bool try_open_sd_pack(void)
         use_fallback();
         return false;
     }
-#if CONFIG_IDF_TARGET_ESP32P4
-    // P4 can retain multiple habitats and species in PSRAM.
+#if CONFIG_IDF_TARGET_ESP32P4 && !CONFIG_SHOAL_P4_KDP
+    // The 1024 x 600 P4 port can retain multiple habitats and species.
     const bool cache_all = true;
 #else
-    // S31 keeps the active habitat and stock in its 16 MiB PSRAM.
+    // Keep the active habitat and stock alongside the panel framebuffers.
     const bool cache_all = false;
 #endif
     assets_suspended = true;
