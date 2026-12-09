@@ -212,6 +212,9 @@ esp_err_t shoal_display_init(esp_gsp_esp_lcd_config_t *out)
             .panel_type = ESP_DISPLAY_PRESENT_PANEL_RGB,
 #endif
             .input_pixel_format = ESP_DISPLAY_PRESENT_PIXEL_FORMAT_RGB565,
+#if CONFIG_SHOAL_ROTATE_180
+            .rotation = ESP_DISPLAY_PRESENT_ROTATE_180,
+#endif
         },
 #if CONFIG_SHOAL_PRESENT_PARTIAL
         .fb.mode = ESP_DISPLAY_PRESENT_MODE_TRIPLE_PARTIAL,

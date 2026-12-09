@@ -12,7 +12,9 @@ idf.py set-target esp32p4
 idf.py build flash monitor
 ```
 
-For S31, use `idf.py --preview set-target esp32s31` and `idf.py --preview build flash monitor`. The optional [embedded artwork configuration](../sdkconfig.flash) includes a smaller freshwater collection and uses [its own partition table](../partitions-flash.csv).
+For S31, use `idf.py --preview set-target esp32s31` and `idf.py --preview build flash monitor`. The default S31 profile rotates display and touch by 180°. Disable `SHOAL_ROTATE_180` for an upright panel.
+
+The optional [embedded artwork configuration](../sdkconfig.flash) includes a smaller freshwater collection and uses [its own partition table](../partitions-flash.csv).
 
 ### P4 KDP landscape (JD9365)
 
