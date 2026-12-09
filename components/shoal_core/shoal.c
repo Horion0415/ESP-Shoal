@@ -159,17 +159,12 @@ static float fish_default_size(const ShoalFish *f, int species)
     return (sp->base_scale > 0.f ? sp->base_scale : 0.78f) * (0.86f + 0.24f * f->temperament);
 }
 
-void shoal_set_scene(Shoal *s, int scene)
+static void enter_scene(Shoal *s, int scene)
 {
-    if (!s || s->scene_count <= 0)
-        return;
-    int target = ((scene % s->scene_count) + s->scene_count) % s->scene_count;
-    if (target == s->scene)
-        return;
     shoal_feeding_release(s);
     s->ripple_age = 10;
     shoal_ecology_leave(s);
-    s->scene = target;
+    s->scene = scene;
     shoal_ecology_enter(s);
     memset(s->bubbles, 0, sizeof(s->bubbles));
     // Auto-select compatible marine/freshwater stock when crossing biomes if available.
@@ -185,26 +180,19 @@ void shoal_set_scene(Shoal *s, int scene)
     }
 }
 
+void shoal_set_scene(Shoal *s, int scene)
+{
+    if (!s || s->scene_count <= 0)
+        return;
+    int target = ((scene % s->scene_count) + s->scene_count) % s->scene_count;
+    if (target != s->scene)
+        enter_scene(s, target);
+}
+
 void shoal_cycle_scene(Shoal *s)
 {
     int count = s->scene_count > 0 ? s->scene_count : SHOAL_SCENES;
-    int next = (s->scene + 1) % count;
-    shoal_feeding_release(s);
-    s->ripple_age = 10;
-    shoal_ecology_leave(s);
-    s->scene = next;
-    shoal_ecology_enter(s);
-    memset(s->bubbles, 0, sizeof(s->bubbles));
-    const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
-    const ShoalStock *cur_stock = shoal_stock_info(s->stock);
-    if (s->stock_count > SHOAL_STOCKS && (opt->is_marine != 0) != cur_stock->marine) {
-        for (int k = 0; k < s->stock_count; ++k) {
-            if (shoal_stock_info(k)->marine == (opt->is_marine != 0)) {
-                shoal_set_stock(s, k);
-                break;
-            }
-        }
-    }
+    enter_scene(s, (s->scene + 1) % count);
 }
 
 void shoal_set_stock(Shoal *s, int stock)
@@ -675,20 +663,17 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
                 f->goal_z = copysignf(42.f + fabsf((float)landmarks[sc][lm][2]), f->z);
                 f->state = SHOAL_FISH_GRAZE;
             } else if (centerpiece && !sp->schooling) {
-                // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully in full 3D depth!
-                float r3d = random_unit(s);
-                if (s->diorama_3d && s->scene == 0 && r3d < 0.35f) {
-                    // Thread right through the mossy driftwood arch window!
+                float route = random_unit(s);
+                if (s->diorama_3d && s->scene == 0 && route < 0.35f) {
+                    // Cross the driftwood arch from the current side.
                     f->goal_x = 555.f + (random_unit(s) - 0.5f) * 85.f;
                     f->goal_y = 305.f + (random_unit(s) - 0.5f) * 55.f;
                     f->goal_z = f->z < 0.f ? (48.f + random_unit(s) * 45.f) : (-68.f + random_unit(s) * 35.f);
-                } else if (r3d < 0.36f) {
-                    // Front-glass curiosity glide: swim diagonally toward the viewer showing 3/4 face & full 3D size!
+                } else if (route < 0.36f) {
                     f->goal_x = limit(f->x + (random_unit(s) - 0.5f) * 240.f, 185.f, 839.f);
                     f->goal_y = preferred_y_for_species(s, f->species);
                     f->goal_z = 98.f + random_unit(s) * 40.f;
-                } else if (r3d < 0.70f) {
-                    // Deep-tank recess weave: bank smoothly behind driftwood/corals into far underwater depth!
+                } else if (route < 0.70f) {
                     f->goal_x = patrol_x(f, forward_x, 95.f + random_unit(s) * 190.f, 195.f);
                     f->goal_y = preferred_y_for_species(s, f->species);
                     f->goal_z = -140.f + random_unit(s) * 65.f;
@@ -798,7 +783,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     bool courting = nursery->stage == SHOAL_NEST_COURT &&
                     (nursery->parent[0] == i || nursery->parent[1] == i);
 
-    // Organic Boids: gentle separation + cohesive same-species heading alignment for synchronized shoals
+    // All fish separate. Schooling species also align with their own group.
     if (!courting) {
         for (unsigned j = 0; j < s->count; ++j) {
             if (j == i)
@@ -816,7 +801,6 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
                 dy += 1.35f * ay * force;
                 dz += 1.25f * az * force;
             } else if (sp->schooling && !bottom && same_species && d2 < 190.f * 190.f && !feeding) {
-                // Coordinated same-species heading & depth ribbons
                 dx += .36f * cosf(n->heading) - .0016f * ax;
                 dy -= .0014f * ay;
                 dz += .36f * sinf(n->heading) - .0016f * az;
@@ -928,17 +912,14 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
         speed += 100 * force;
     }
 
-    // Wide predictive wall cushions produce graceful, unhurried arcs instead of sharp wall bounces!
     float wall_l = s->diorama_3d ? 115.f : 92.f;
     float wall_r = s->diorama_3d ? 909.f : 932.f;
     dx += limit((wall_l - f->x) / 95.f, 0, 1.8f) - limit((f->x - wall_r) / 95.f, 0, 1.8f);
-    // Full front-to-back 3D Z traversal (-142..+138) for dramatic 2.3x pinhole depth zoom & 4-tier occlusion!
     dz += limit((-142.f - f->z) / 42.f, 0, 1.8f) - limit((f->z - 138.f) / 42.f, 0, 1.8f);
 
     float turn = 0.f;
     if (!f->holding && dx * dx + dz * dz > .025f)
         turn = angle_error(atan2f(dz, dx), f->heading);
-    // Weighted hydrodynamic yaw rate: regal centerpiece arcs, crisp agile schooling turns!
     float yaw_speed = bottom ? 1.05f : (s->scare_age < 1.2f ? 3.0f : (centerpiece ? 1.15f : 1.65f));
     float target_yaw = limit(turn * 2.4f, -yaw_speed, yaw_speed);
     f->turn_rate += (target_yaw - f->turn_rate) * fminf(1.f, 4.2f * dt);
@@ -948,11 +929,9 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     if (f->heading < -PI_F)
         f->heading += TAU_F;
 
-    // Continuous organic spine curvature (C-bend during turns, smoothly damped)
     float target_bend = limit(f->turn_rate * 0.52f * sp->body_flex, -1.0f, 1.0f);
     f->bend += (target_bend - f->bend) * fminf(1.f, 5.5f * dt);
 
-    // Smooth vertical lift and body pitch angle (damped cleanly to eliminate bobbing jitter)
     f->lift += (limit(dy, -.68f, .68f) - f->lift) * fminf(1.f, dt * 2.1f);
     float target_pitch = limit(f->lift * 0.48f, -0.42f, 0.42f);
     f->pitch += (target_pitch - f->pitch) * fminf(1.f, dt * 3.2f);
@@ -963,11 +942,9 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     else if (!feeding && s->scare_age > 1.7f && s->fauna.shark_age < 0.f)
         speed *= .08f + .92f * approach;
     float prev_speed = f->speed;
-    // Naturally decelerate into tight turns, then power out smoothly
     speed *= 1.f - .38f * fminf(1.f, fabsf(turn));
     f->speed += (speed - f->speed) * fminf(1.f, dt * 1.85f);
 
-    // Synchronize caudal stroke effort & phase with actual forward propulsion + turning work
     if (feeding || s->scare_age < 1.2f) thrust = 1.f;
     float accel = fmaxf(0.f, (f->speed - prev_speed) / fmaxf(0.005f, dt));
     float target_effort = limit(.22f + thrust * (.10f + f->speed * .015f + accel * .014f)
@@ -976,7 +953,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
 
     float flex_tempo = 0.72f + 0.36f * sp->body_flex;
     f->phase = fmodf(f->phase + dt * thrust * flex_tempo * (1.55f + f->speed * .125f + f->effort * 1.15f), TAU_F);
-    // Hydrodynamic tail-beat surge: subtle +7% forward impulse locked to caudal downstrokes!
+    // Couple forward thrust to the tail stroke.
     float surge = 1.f + 0.07f * sinf(f->phase * 2.f) * fminf(1.f, f->effort);
     float move_speed = f->speed * surge;
     float facing = cosf(f->heading);
@@ -987,12 +964,10 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     float min_x = s->diorama_3d ? 68.f : 42.f;
     float max_x = s->diorama_3d ? 956.f : 982.f;
     float min_y = s->diorama_3d ? 54.f : 38.f;
-    // Couple vertical cruising directly to forward speed (eliminates "elevator drifting"!),
-    // while keeping vertical ascent responsive for breathing/grazing/lure/feeding.
+    // Cruising couples lift to forward speed. Other behaviors can ascend in place.
     float vy_pace = (f->state == SHOAL_FISH_CRUISE && !feeding)
                         ? (move_speed * 0.88f + 5.f)
                         : vertical_pace;
-    // Lifelike swim-bladder hover micro-bob when hovering/cruising slowly
     float hover_bob = (!bottom && f->speed < 26.f)
                           ? sinf((float)t * 2.0f + f->temperament * 6.28f + (float)i) * (1.6f * (1.f - f->speed * (1.f / 26.f)))
                           : 0.f;
@@ -1000,7 +975,6 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     f->y = limit(f->y + (f->lift * vy_pace + hover_bob) * dt, min_y,
                  shoal_substrate_height(s->scene, f->x, f->z) - f->size * 8);
     f->z = limit(f->z + sinf(f->heading) * move_speed * dt, -152, 152);
-    // Natural surface wake ripple when an upper-tank fish brushes near the water meniscus
     if (!bottom && f->y < 58.f && s->ripple_age > 3.2f && f->speed > 18.f) {
         s->ripple_x = limit(f->x + facing * 18.f, 40.f, SHOAL_WIDTH - 40.f);
         s->ripple_y = 32.f;

@@ -1,15 +1,17 @@
 # Aquarium assets
 
-Studio reads [pack/](pack/) directly. To use the same artwork on a board, copy the **contents** of that directory to `/shoal/` on a FAT32 microSD card. The card should contain `/shoal/pack.bin`.
+Studio opens [pack/](pack/) directly. To use it on a board, follow the [card setup](../README.md#load-fish-and-habitats).
 
-## Edit the pack
+## Customize
 
-- **Fish.** Start with a right-facing transparent PNG. In [pack_shoal.py](../tools/pack_shoal.py), edit its entry in `SPECIES_CATALOG` to set its swimming traits, preferred depth and food. `STOCKS_CATALOG` groups species into schools. Append new species to preserve existing indices.
-- **Turning views.** For a custom fish, add a 3 × 2 transparent sheet to [fish-views/](fish-views/) with the same filename as its side view. Put approaching views on top and departing views below, from head-on or tail-on at left to a right-facing oblique view at right. Keep every fin inside its cell. Set the eight feeding landmarks in atlas pixels if the mouth moves away from the generated anchors.
-- **Habitats.** Supply a 1024 × 600 backdrop and edit `HABITATS_CATALOG` for current and lighting. The default build keeps the supplied animation loops. Use `--still` for stills, or `--cinemagraph-dir DIR` with FFmpeg and four loops named `wood_cinemagraph.mp4`, `river_cinemagraph.mp4`, `amber_cinemagraph.mp4` and `reef_cinemagraph.mp4`.
-- **Wildlife.** Artwork in [fauna/](fauna/) and [life/](life/) is compiled into the renderer. After editing it, run the matching `tools/pack_fauna.py` or `tools/pack_life.py` and rebuild.
+- **Fish.** Add a right-facing transparent PNG and append its traits to `SPECIES_CATALOG` in [pack_shoal.py](../tools/pack_shoal.py). Keep existing indices when editing the schools in `STOCKS_CATALOG`.
+- **Turns.** For custom views, add a transparent 3 × 2 sheet with the same filename under [fish-views/](fish-views/). Use approaching views above and departing views below. In each row, go from axial at left to right-facing oblique at right. Empty cells use the flank texture. Set eight mouth landmarks in atlas pixels if feeding needs adjustment.
+- **Habitats.** Edit current and lighting in `HABITATS_CATALOG`. The default build reuses each packed video with its matching plate, mask and depth. Use `--still` to bake the 1024 × 600 JPEGs, or `--cinemagraph-dir DIR` to bake new videos with FFmpeg. Name the four loops `wood_cinemagraph.mp4`, `river_cinemagraph.mp4`, `amber_cinemagraph.mp4` and `reef_cinemagraph.mp4`. Add `--habitats-only` to reuse existing packed fish.
+- **Wildlife.** After editing [fauna/](fauna/) or [life/](life/), run the corresponding `tools/pack_fauna.py` or `tools/pack_life.py` and rebuild the renderer.
 
-From the repository root, in a Python virtual environment:
+## Build and inspect
+
+From the repository root, in a Python virtual environment, run
 
 ```sh
 python -m pip install -r tools/requirements.txt
@@ -17,6 +19,4 @@ python tools/pack_shoal.py
 python simulator/run.py --prepare
 ```
 
-To update the embedded six-fish atlas too, run `python tools/pack_fish.py`.
-
-Launch Studio or choose **Reload** in an open session to inspect the result. Use **Export SD Pack** to copy the checked artwork to an empty directory.
+Run `python tools/pack_fish.py` to update the embedded six-fish atlas. Launch Studio or choose **Reload** to inspect the pack. **Export SD Pack** copies it to an empty directory.

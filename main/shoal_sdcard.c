@@ -12,6 +12,7 @@
 #include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -55,25 +56,7 @@ esp_err_t shoal_sdcard_mount(void)
     slot.wp = SDMMC_SLOT_NO_WP;
 
 #if CONFIG_IDF_TARGET_ESP32P4
-#if CONFIG_SHOAL_P4_KDP
-    // GPIO5 selects the medium; GPIO49 holds eMMC in reset while SD is active.
-    const gpio_config_t pins = {.mode = GPIO_MODE_OUTPUT, .pin_bit_mask = (1ULL << 5) | (1ULL << 49)};
-    ESP_RETURN_ON_ERROR(gpio_config(&pins), TAG, "storage select pins");
-#if CONFIG_SHOAL_KDP_EMMC
-    const int emmc = 1;
-    // Eight-bit transfers on the KDP can read the FAT but fail block writes.
-    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
-    host.flags &= ~SDMMC_HOST_FLAG_DDR;
-#else
-    const int emmc = 0;
-#endif
-    host.flags = (host.flags & ~(SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_8BIT)) | SDMMC_HOST_FLAG_4BIT;
-    ESP_RETURN_ON_ERROR(gpio_set_level(5, emmc), TAG, "storage select");
-    ESP_RETURN_ON_ERROR(gpio_set_level(49, emmc), TAG, "eMMC reset");
-    slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-#else
     slot.flags = 0;
-#endif
     // P4 Slot 0 uses dedicated IO MUX pins and LDO4.
     sd_pwr_ctrl_ldo_config_t ldo_cfg = {.ldo_chan_id = 4};
     ESP_RETURN_ON_ERROR(sd_pwr_ctrl_new_on_chip_ldo(&ldo_cfg, &s_pwr_ctrl), TAG, "SD LDO4 init");
@@ -81,13 +64,17 @@ esp_err_t shoal_sdcard_mount(void)
     ESP_LOGI(TAG, "mounting P4 SDMMC %d-bit (Slot 0 IO MUX, LDO4, %d MHz max)",
              slot.width, host.max_freq_khz / 1000);
 #elif CONFIG_IDF_TARGET_ESP32S31
-    // S31 HMI Series: GPIO39 active-LOW enables SD card power (already configured LOW by shoal_display).
+    // The display port configures the active-low SD power pin.
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_39, 0), TAG, "S31 SD power on");
     vTaskDelay(pdMS_TO_TICKS(30));
 
     host.flags &= ~(SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT);
     host.flags |= SDMMC_HOST_FLAG_4BIT;
     host.unaligned_multi_block_rw_max_chunk_size = 8;
+    // Reserve the card's transfer buffer before the display starts allocating.
+    host.dma_aligned_buffer = heap_caps_aligned_alloc(64, 8 * 512, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!host.dma_aligned_buffer)
+        return ESP_ERR_NO_MEM;
 
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 #ifdef CONFIG_SOC_SDMMC_USE_GPIO_MATRIX
@@ -119,6 +106,9 @@ esp_err_t shoal_sdcard_mount(void)
 #endif
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "SD card mount failed (%s); continuing without SD", esp_err_to_name(ret));
+#if CONFIG_IDF_TARGET_ESP32S31
+        heap_caps_free(host.dma_aligned_buffer);
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
         if (s_pwr_ctrl) {
             sd_pwr_ctrl_del_on_chip_ldo(s_pwr_ctrl);
@@ -138,7 +128,14 @@ void shoal_sdcard_unmount(void)
 {
     if (!s_card)
         return;
-    esp_vfs_fat_sdcard_unmount(SHOAL_SD_MOUNT_POINT, s_card);
+#if CONFIG_IDF_TARGET_ESP32S31
+    void *transfer_buffer = s_card->host.dma_aligned_buffer;
+#endif
+    if (esp_vfs_fat_sdcard_unmount(SHOAL_SD_MOUNT_POINT, s_card) != ESP_OK)
+        return;
+#if CONFIG_IDF_TARGET_ESP32S31
+    heap_caps_free(transfer_buffer);
+#endif
     s_card = NULL;
 #if CONFIG_IDF_TARGET_ESP32P4
     if (s_pwr_ctrl) {

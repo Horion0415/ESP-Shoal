@@ -1,24 +1,9 @@
 menu "ESP-Shoal"
-    config SHOAL_P4_KDP
-        bool "KDP JD9365 800 x 1280 panel (landscape)"
-        depends on IDF_TARGET_ESP32P4
-        help
-            Use the KDP display, touch and storage wiring and rotate the panel
-            to a 1280 x 800 landscape canvas.
-    config SHOAL_KDP_EMMC
-        bool "Use onboard eMMC for the aquarium pack"
-        depends on SHOAL_P4_KDP
-        default y
-        help
-            The KDP storage bus is shared. Disable to select its microSD slot.
-            Both media use the same /sdcard/shoal directory.
     choice SHOAL_ASSET_SOURCE
         prompt "Aquarium asset storage"
         default SHOAL_ASSETS_SDCARD
         help
-            SD-card mode loads the four habitats, 18 species and their lighting
-            data from /sdcard/shoal/. KDP and S31 load the active habitat
-            and stock on demand.
+            SD-card mode loads the aquarium pack from /sdcard/shoal/.
             Flash mode embeds three habitats and the six-species atlas. On
             16 MiB boards, append sdkconfig.flash to SDKCONFIG_DEFAULTS when
             creating a fresh configuration to select the 9 MiB factory slot.
@@ -45,7 +30,6 @@ menu "ESP-Shoal"
         default 30
     choice SHOAL_PRESENT_MODE
         prompt "GSP panel presentation"
-        default SHOAL_PRESENT_DIRECT if SHOAL_P4_KDP
         default SHOAL_PRESENT_PARTIAL
         help
             Partition mode uses internal draw buffers and transfers strips to
@@ -59,22 +43,18 @@ menu "ESP-Shoal"
             bool "Double-buffered full-screen rendering"
     endchoice
     config SHOAL_RGB_PCLK_MHZ
-        int "HX8282 pixel clock (MHz)"
+        int "RGB panel pixel clock (MHz)"
         depends on IDF_TARGET_ESP32S31
         range 25 51
         default 36 if SHOAL_PRESENT_PARTIAL
         default 40
         help
-            Lower the scan clock when the RGB panel drifts under PSRAM load.
-            The panel scans 1344 x 635 clock periods per frame. The S31
-            triple-buffered path uses 36 MHz to leave bandwidth for full
-            scene changes.
+            Lower the scan clock if the image drifts under PSRAM load.
     config SHOAL_ROTATE_180
         bool "Rotate display and touch 180 degrees"
-        depends on !SHOAL_P4_KDP && !SHOAL_PRESENT_DIRECT
+        depends on !SHOAL_PRESENT_DIRECT
         default y if IDF_TARGET_ESP32S31
         default n
         help
-            Flip the 1024 x 600 panel and GT911 touch coordinates 180 degrees
-            through the presenter's async partition worker.
+            Rotate the 1024 x 600 display and map touch to the same orientation.
 endmenu

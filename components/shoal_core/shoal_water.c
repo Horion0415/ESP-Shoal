@@ -201,10 +201,9 @@ static inline int top_meniscus_h(int scene)
     return (scene == 1 || scene == 3) ? 44 : 40;
 }
 
-// Automatic non-touching SHAN patch staggering:
-// Patches that share an edge with patch[0] (e.g. Wood/Blackwater top water + adjacent plant) stay 100% phase-locked
-// (zero visible seam!), while spatially isolated patches (Reef corals/sand, River plants/sand, Wood/Blackwater sand)
-// take staggered phase slots across the 8-tick (7.5 Hz, 2.5x 3fps supersampled) window -> -54% peak spike & +6 FPS!
+// Nearby patches share a phase so their edges animate together.
+enum { SHAN_PHASE_TICKS = 10 };
+
 static inline bool patches_touch(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh)
 {
     return ax <= bx + bw + 4 && bx <= ax + aw + 4 && ay <= by + bh + 4 && by <= ay + ah + 4;
@@ -246,7 +245,7 @@ static unsigned shan_phase_offset(unsigned idx, unsigned count,
     }
     if (next_group <= 1u)
         return 0u;
-    return (groups[idx] * 10u) / next_group;
+    return (groups[idx] * SHAN_PHASE_TICKS) / next_group;
 }
 
 static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned frame_count, unsigned phase_off,
@@ -257,10 +256,8 @@ static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned fram
         *out_alpha = 0;
         return;
     }
-    // 6 Hz exact 50/50 midpoint temporal supersampling (2x native 3fps video!):
-    // Half of all updates land on exact keyframe (alpha=0 -> single PSRAM stream),
-    // and mid-frames use a single 1 KiB half-weight LUT (alpha=8 -> 100% L1 D-cache resident!).
-    unsigned qtick = ((tick + phase_off) / 10u) * 10u;
+    // Quantize the 60 Hz clock, then select a keyframe or its midpoint.
+    unsigned qtick = ((tick + phase_off) / SHAN_PHASE_TICKS) * SHAN_PHASE_TICKS;
     unsigned pos_q1 = (qtick * fps_hz) / 30u;
     unsigned f0 = (pos_q1 >> 1) % frame_count;
     unsigned f1 = (f0 + 1u) % frame_count;
@@ -288,21 +285,27 @@ void shoal_water_anim_clip_plate_rows(const ShoalBackdrop *bg, int x, int w, int
     }
 }
 
-// Persistent LUT cache for graded SHAN palette + pre-weighted 32-bit split-RGB565 cross-fade tables
-// (eliminates per-strip stack allocation & 512-entry table rebuild across 20+ GSP dirty strips/frame!)
+// Reuse graded colors and midpoint lanes across clipped draws.
 typedef struct {
     const uint8_t *palette;
-    unsigned alpha;
+    bool lanes_ready;
     int rg, gg, bg, nf;
     uint16_t pal[256];
-    uint32_t w0[256];
-    uint32_t w1[256];
+    uint32_t lanes[256];
 } ShanLutCache;
 static ShanLutCache s_shan_lut;
 
 void shoal_water_invalidate(void)
 {
     s_shan_lut.palette = NULL;
+}
+
+static inline void store_palette_quad(uint16_t *dst, const uint16_t *pal, uint32_t indices)
+{
+    uint32_t out01 = (uint32_t)pal[indices & 255u] | ((uint32_t)pal[(indices >> 8) & 255u] << 16);
+    uint32_t out23 = (uint32_t)pal[(indices >> 16) & 255u] | ((uint32_t)pal[indices >> 24] << 16);
+    memcpy(dst, &out01, sizeof(out01));
+    memcpy(dst + 2, &out23, sizeof(out23));
 }
 
 static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch *patch,
@@ -318,7 +321,6 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
     int gg = light ? light->g_gain : 128;
     int bg = light ? light->b_gain : 128;
     int nf = light ? light->night_factor : 0;
-    unsigned eff_alpha = (f0 == f1) ? 0u : alpha;
 
     if (s_shan_lut.palette != patch->palette || s_shan_lut.rg != rg || s_shan_lut.gg != gg ||
         s_shan_lut.bg != bg || s_shan_lut.nf != nf) {
@@ -340,7 +342,7 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
         }
         s_shan_lut.palette = patch->palette;
         s_shan_lut.rg = rg; s_shan_lut.gg = gg; s_shan_lut.bg = bg; s_shan_lut.nf = nf;
-        s_shan_lut.alpha = 255u;
+        s_shan_lut.lanes_ready = false;
     }
 
     const uint16_t *pal = s_shan_lut.pal;
@@ -350,30 +352,26 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
     int sx0 = x0 - patch->x;
     int len = x1 - x0;
 
-    if (eff_alpha == 0u) {
+    if (f0 == f1 || !alpha) {
         for (int y = y0; y < y1; ++y) {
             const uint8_t *s0 = base0 + (size_t)(y - patch->y) * (size_t)patch->w + sx0;
             uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
             int k = 0;
-            // 32-bit 4-pixel bulk PSRAM load + paired 32-bit SRAM writes!
             for (; k + 3 < len; k += 4) {
                 uint32_t idx4;
                 memcpy(&idx4, s0 + k, 4);
-                uint32_t out01 = (uint32_t)pal[idx4 & 255u] | ((uint32_t)pal[(idx4 >> 8) & 255u] << 16);
-                uint32_t out23 = (uint32_t)pal[(idx4 >> 16) & 255u] | ((uint32_t)pal[idx4 >> 24] << 16);
-                memcpy(dst + k, &out01, 4);
-                memcpy(dst + k + 2, &out23, 4);
+                store_palette_quad(dst + k, pal, idx4);
             }
             for (; k < len; ++k) dst[k] = pal[s0[k]];
         }
-    } else if (eff_alpha == 8u) {
-        // Exact 50/50 split-RGB565 single 1 KiB LUT (zero multiplies, 4-px static skip, bit-exact!)
-        if (s_shan_lut.alpha != 8u) {
+    } else {
+        // Separate RGB565 channels before averaging to avoid cross-channel carry.
+        if (!s_shan_lut.lanes_ready) {
             for (int i = 0; i < 256; ++i)
-                s_shan_lut.w0[i] = ((uint32_t)pal[i] | ((uint32_t)pal[i] << 16)) & 0x07e0f81fu;
-            s_shan_lut.alpha = 8u;
+                s_shan_lut.lanes[i] = ((uint32_t)pal[i] | ((uint32_t)pal[i] << 16)) & 0x07e0f81fu;
+            s_shan_lut.lanes_ready = true;
         }
-        const uint32_t *p32 = s_shan_lut.w0;
+        const uint32_t *p32 = s_shan_lut.lanes;
         for (int y = y0; y < y1; ++y) {
             size_t row_off = (size_t)(y - patch->y) * (size_t)patch->w + (size_t)sx0;
             const uint8_t *s0 = base0 + row_off;
@@ -385,11 +383,7 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
                 memcpy(&v0, s0 + k, 4);
                 memcpy(&v1, s1 + k, 4);
                 if (v0 == v1) {
-                    // Instant 4-pixel fast copy when patch quad is static between frames!
-                    uint32_t out01 = (uint32_t)pal[v0 & 255u] | ((uint32_t)pal[(v0 >> 8) & 255u] << 16);
-                    uint32_t out23 = (uint32_t)pal[(v0 >> 16) & 255u] | ((uint32_t)pal[v0 >> 24] << 16);
-                    memcpy(dst + k, &out01, 4);
-                    memcpy(dst + k + 2, &out23, 4);
+                    store_palette_quad(dst + k, pal, v0);
                 } else {
                     uint32_t r0 = ((p32[v0 & 255u] + p32[v1 & 255u]) >> 1) & 0x07e0f81fu;
                     uint32_t r1 = ((p32[(v0 >> 8) & 255u] + p32[(v1 >> 8) & 255u]) >> 1) & 0x07e0f81fu;
@@ -407,33 +401,6 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
                     dst[k] = pal[i0];
                 } else {
                     uint32_t res = ((p32[i0] + p32[i1]) >> 1) & 0x07e0f81fu;
-                    dst[k] = (uint16_t)(res | (res >> 16));
-                }
-            }
-        }
-    } else {
-        if (s_shan_lut.alpha != eff_alpha) {
-            unsigned inv_a = 16u - eff_alpha;
-            for (int i = 0; i < 256; ++i) {
-                uint32_t p32 = ((uint32_t)pal[i] | ((uint32_t)pal[i] << 16)) & 0x07e0f81fu;
-                s_shan_lut.w0[i] = p32 * inv_a;
-                s_shan_lut.w1[i] = p32 * eff_alpha;
-            }
-            s_shan_lut.alpha = eff_alpha;
-        }
-        const uint32_t *w0 = s_shan_lut.w0;
-        const uint32_t *w1 = s_shan_lut.w1;
-        for (int y = y0; y < y1; ++y) {
-            size_t row_off = (size_t)(y - patch->y) * (size_t)patch->w + (size_t)sx0;
-            const uint8_t *s0 = base0 + row_off;
-            const uint8_t *s1 = base1 + row_off;
-            uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
-            for (int k = 0; k < len; ++k) {
-                uint8_t i0 = s0[k], i1 = s1[k];
-                if (i0 == i1) {
-                    dst[k] = pal[i0];
-                } else {
-                    uint32_t res = ((w0[i0] + w1[i1]) >> 4) & 0x07e0f81fu;
                     dst[k] = (uint16_t)(res | (res >> 16));
                 }
             }

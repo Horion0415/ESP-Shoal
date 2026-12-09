@@ -97,7 +97,7 @@ static void pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool down, void *
         dragging_lure = false;
     } else if (down && pressed) {
         int dx = x - down_x, dy = y - down_y;
-        if (!dragging_lure && (dx * dx + dy * dy >= 16 * 16 || now - down_ms > 220)) {
+        if (!dragging_lure && (dx * dx + dy * dy >= 18 * 18 || now - down_ms > 220)) {
             if (y > 48) {
                 dragging_lure = true;
                 shoal_pointer_lure(&world, x, y, true);

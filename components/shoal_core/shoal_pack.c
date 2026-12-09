@@ -350,27 +350,22 @@ static void free_species_buffer(ShoalPack *pack, int idx)
     }
 }
 
-static void build_occ_tiles(const uint8_t *depth_map, uint8_t tiles[640])
+static void build_occ_tiles(const uint8_t *depth_map, uint8_t *tiles)
 {
-    memset(tiles, 0, 640);
-    if (!depth_map)
-        return;
-    for (int ty = 0; ty < 20; ++ty) {
-        int y0 = ty * 30, y1 = y0 + 30;
-        for (int y = y0; y < y1; ++y) {
-            const uint8_t *row = depth_map + y * SHOAL_WIDTH;
-            for (int tx = 0; tx < 32; ++tx) {
-                uint8_t mx = tiles[ty * 32 + tx];
-                const uint8_t *p = row + (tx << 5);
-                for (int x = 0; x < 32; ++x) {
-                    uint8_t v = p[x];
-                    if (v & 15u) {
-                        uint8_t lay = v >> 4;
-                        if (lay > mx) mx = lay;
-                    }
-                }
-                tiles[ty * 32 + tx] = mx;
+    memset(tiles, 0, SHOAL_OCC_ROWS * SHOAL_OCC_COLS);
+    for (int y = 0; y < SHOAL_HEIGHT; ++y) {
+        const uint8_t *row = depth_map + y * SHOAL_WIDTH;
+        uint8_t *tile_row = tiles + (y / SHOAL_OCC_TILE_H) * SHOAL_OCC_COLS;
+        for (int tx = 0; tx < SHOAL_OCC_COLS; ++tx) {
+            int end = (tx + 1) * SHOAL_OCC_TILE_W;
+            if (end > SHOAL_WIDTH) end = SHOAL_WIDTH;
+            uint8_t max_layer = tile_row[tx];
+            for (int x = tx * SHOAL_OCC_TILE_W; x < end; ++x) {
+                uint8_t depth = row[x];
+                if ((depth & 15u) && (depth >> 4) > max_layer)
+                    max_layer = depth >> 4;
             }
+            tile_row[tx] = max_layer;
         }
     }
 }
@@ -408,8 +403,6 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
     }
     b->plate_w = (uint16_t)(plate_sz / ((size_t)SHOAL_HEIGHT * 2u));
 
-    // Load true 3D wide-plate diorama RLE layers only for wide (>1024) diorama plates;
-    // standard 1024x600 rich scenes use soft depth.bin + 160-byte coarse occ_tiles!
     if (b->plate_w > SHOAL_WIDTH) {
         snprintf(path, sizeof(path), "%s/%s/mid.lay", pack->root_dir, pack->habitats[scene].dir);
         size_t mid_sz = 0;
@@ -432,26 +425,17 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
         } else if (fore_sz) goto invalid_scene;
     }
 
-    // Legacy depth.bin is only loaded if 3D SHLY layers are absent (saves 600KB PSRAM!).
+    // Scenes without a midground layer can use a per-pixel depth map.
     if (!b->mid_layer.blob) {
         snprintf(path, sizeof(path), "%s/%s/depth.bin", pack->root_dir, pack->habitats[scene].dir);
         size_t depth_size;
         b->depth_map = read_file_alloc(path, depth_bytes, depth_bytes, pack->alloc_fn, pack->free_fn, true, &depth_size);
         if (!b->depth_map && depth_size) goto invalid_scene;
-        if (b->depth_map) {
-            uint8_t *tiles = pack->alloc_fn(640, false);
-            if (tiles) {
-                build_occ_tiles(b->depth_map, tiles);
-                pack->occ_tiles[scene] = tiles;
-                b->occ_tiles = tiles;
-            } else {
-                pack->occ_tiles[scene] = NULL;
-                b->occ_tiles = NULL;
-            }
-        } else {
-            pack->occ_tiles[scene] = NULL;
-            b->occ_tiles = NULL;
-        }
+        uint8_t *tiles = b->depth_map ? pack->alloc_fn(SHOAL_OCC_ROWS * SHOAL_OCC_COLS, false) : NULL;
+        if (tiles)
+            build_occ_tiles(b->depth_map, tiles);
+        pack->occ_tiles[scene] = tiles;
+        b->occ_tiles = tiles;
     } else {
         b->depth_map = NULL;
         b->occ_tiles = NULL;
@@ -736,10 +720,26 @@ bool shoal_pack_sync_species(ShoalPack *pack, const Shoal *world)
     }
     bool ok = true;
     for (int i = 0; i < pack->species_count; ++i) {
-        if (needed[i] && !pack->assets.species[i].loaded)
-            ok &= load_v2_species(pack, i);
+        if (needed[i] && !load_v2_species(pack, i)) {
+            ok = false;
+            break;
+        }
     }
-    return ok;
+    if (ok || pack->cache_all)
+        return ok;
+
+    // Repeated stock changes can split free memory between large sprite atlases.
+    // Repack the active habitat and school once before giving up on the selection.
+    for (int i = 0; i < pack->species_count; ++i)
+        free_species_buffer(pack, i);
+    free_scene_buffers(pack, pack->active_scene);
+    pack->active_scene = -1;
+    if (!shoal_pack_select_scene(pack, world->scene))
+        return false;
+    for (int i = 0; i < pack->species_count; ++i)
+        if (needed[i] && !load_v2_species(pack, i))
+            return false;
+    return true;
 }
 
 bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_per_call)

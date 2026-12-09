@@ -10,6 +10,10 @@
 enum {
     SHOAL_WIDTH = 1024,
     SHOAL_HEIGHT = 600,
+    SHOAL_OCC_TILE_W = 32,
+    SHOAL_OCC_TILE_H = 30,
+    SHOAL_OCC_COLS = (SHOAL_WIDTH + SHOAL_OCC_TILE_W - 1) / SHOAL_OCC_TILE_W,
+    SHOAL_OCC_ROWS = (SHOAL_HEIGHT + SHOAL_OCC_TILE_H - 1) / SHOAL_OCC_TILE_H,
     SHOAL_MAX_FISH = 24,
     SHOAL_MAX_FOOD = 24,
     SHOAL_MAX_BUBBLES = 10,
@@ -251,7 +255,7 @@ typedef struct {
     const uint8_t *depth_map;     // v2 1024x600 soft depth+alpha map: hi4=layer(0..15), lo4=alpha(0..15)
     const uint16_t *lit_pixels;   // Optional circadian-graded 1024x600 RGB565 far viewport plate
     const ShoalHabitatSpec *spec; // Optional v2/v3 habitat metadata & optics
-    const uint8_t *occ_tiles;     // Optional 32x20 fine tile max occluder layer (32x30px tiles)
+    const uint8_t *occ_tiles;     // Optional maximum occluding layer per tile, in row-major order.
     uint16_t plate_w;             // 0 or 1024 = standard; 1120 = wide 3D parallax plate
     ShoalLayer mid_layer;         // v3 physical midground hardscape (z = 0, SHLY RLE)
     ShoalLayer fore_layer;        // v3 physical foreground glass frame (z = +105, SHLY RLE)

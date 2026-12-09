@@ -392,6 +392,48 @@ byId("lens-unlock").onclick = () => {
   trackedFish = -1;
 };
 
+let board = {};
+let deviceError = "";
+async function scanPorts() {
+  const select = byId("usb-port");
+  const selected = select.value || board.port;
+  try {
+    const data = await (await fetch("/api/device/ports")).json();
+    select.replaceChildren(new Option(data.error || "选择 USB 串口", ""));
+    for (const p of data.ports) select.add(new Option(p.name + " · " + p.port, p.port));
+    if (selected) select.value = selected;
+    deviceError = "";
+  } catch (error) { deviceError = error.message; }
+  showDevice(board);
+}
+
+function showDevice(state) {
+  board = state;
+  byId("usb-port").disabled = !!state.port;
+  byId("usb-connect").textContent = state.port ? "断开" : "连接";
+  byId("usb-connect").disabled = state.busy;
+  byId("usb-layout").disabled = state.mode !== "pointer" || state.busy;
+  const mode = state.mode === "pointer" ? "触摸同步" : state.mode === "tap" ? "点击同步" : "等待设备";
+  byId("usb-status").textContent = deviceError || (state.port
+    ? [state.port, mode, state.events ? "输入 " + state.events : "", state.detail, state.error].filter(Boolean).join(" · ")
+    : "未连接");
+}
+async function deviceAction(action) {
+  try {
+    const response = await fetch("/api/device", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action, port: byId("usb-port").value})
+    });
+    const result = await response.json();
+    deviceError = result.ok ? "" : result.error;
+    showDevice(result.device || board);
+  } catch (error) { deviceError = error.message; showDevice(board); }
+}
+byId("usb-scan").onclick = scanPorts;
+byId("usb-connect").onclick = () => deviceAction(board.port ? "disconnect" : "connect");
+byId("usb-layout").onclick = () => deviceAction("layout");
+scanPorts();
+
 // DIY Save/Load/Reload/Export
 byId("btn-save").onclick = () => sendCmd("save");
 byId("btn-load").onclick = () => sendCmd("load");
@@ -583,6 +625,7 @@ setInterval(async () => {
     try {
       const res = await fetch("/api/state");
       const st = await res.json();
+      if (st.device) showDevice(st.device);
       if (st && typeof st.scene === "number") syncUI(st);
     } catch {
       // Ignore transient poll errors

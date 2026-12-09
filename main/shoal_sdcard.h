@@ -9,9 +9,6 @@
 #define SHOAL_SD_MOUNT_POINT "/sdcard"
 #define SHOAL_SD_PACK_DIR    "/sdcard/shoal"
 
-// Mount microSD card via 4-bit SDMMC using verified board pins:
-// - ESP32-P4 Function EV Board: Slot 0 IO MUX (CLK=43 CMD=44 D0..D3=39..42) + on-chip LDO4
-// - ESP32-S31 HMI Series:       Slot 0 GPIO matrix (CLK=24 CMD=25 D0..D3=20..23) + GPIO39 power low
 esp_err_t shoal_sdcard_mount(void);
 void shoal_sdcard_unmount(void);
 bool shoal_sdcard_mounted(void);

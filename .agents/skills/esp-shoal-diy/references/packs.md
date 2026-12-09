@@ -24,7 +24,7 @@ Select Wood and **DAPPLE**. The roster should contain neon tetras, cherry barbs 
 
 1. Put a right-facing fish on transparent pixels in `assets/<id>.png`. Append a `SPECIES_CATALOG` row based on a similar fish. For an existing fish, edit its row in place. Keep IDs unique and within 15 ASCII bytes. Check the [catalog limits](../../../../components/shoal_core/include/shoal.h) before extending it.
 2. Use `cruise` for swimming speed, `flex` for body bending, and `layer` for its preferred depth (0 near the surface, 4 near the bottom). Set its food mask by combining pellet (1), flake (2), wafer (4) or live food (8). Start with `None` for automatically placed lips. Use eight explicit lip points for angles 3–10 if food misses the mouth in a turn.
-3. Run `python tools/pack_shoal.py` to regenerate the fish atlases, then `python simulator/run.py --prepare`. Reload in Studio and add the fish with the species picker. Track a side-on glide, a turn toward the camera and a bite with compatible food. Check the tail moves while the nose stays steady. Optional six-view sheets work at any atlas tile size. See the [turning-view layout](../../../../assets/README.md#edit-the-pack).
+3. Run `python tools/pack_shoal.py` to regenerate the fish atlases, then `python simulator/run.py --prepare`. Reload in Studio, add the fish and track a glide, turn and bite. Check that the tail moves while the nose stays steady. For optional six-view sheets, follow the [turning-view layout](../../../../assets/README.md#customize).
 
 ## Change a habitat
 

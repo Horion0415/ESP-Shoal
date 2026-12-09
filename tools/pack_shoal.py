@@ -6,9 +6,9 @@ import argparse
 import json
 import struct
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageFilter
 
-from pack_habitat import pack as pack_rgb565, planted_tank, foreground, RIVER_ROCKS, BLACKWATER_LEAVES
+from pack_habitat import planted_tank, foreground, RIVER_ROCKS, BLACKWATER_LEAVES
 from pack_fish import fish_views, motion_row
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,14 +43,14 @@ SPECIES_CATALOG = [
      [(91, 21), (100, 21), (102, 21), (100, 21), (92, 21), (82, 27), (66, 28), (60, 29)]),
     ("panda-cory",    "PANDA",   "panda-cory.png",    120, 64, 10.3, SP_BOTTOM | SP_SURFACE_BREATHER,         4, 0x0D, 1.00, 1.08, 0.85,
      [(99, 43), (106, 43), (108, 43), (105, 43), (98, 43), (83, 44), (63, 43), (60, 44)]),
-    # New high-beauty Freshwater Showcase species
+    # Freshwater species.
     ("discus",        "DISCUS",  "discus.png",        144, 108, 7.5, SP_CENTERPIECE | SP_CAN_BREED,           2, 0x0B, 0.56, 1.24, 0.65,
      [(118, 60), (126, 60), (129, 60), (126, 60), (118, 60), (116, 63), (91, 63), (72, 63)]),
     ("angelfish",     "ANGEL",   "angelfish.png",     144, 116, 6.2, SP_CENTERPIECE,                          1, 0x0B, 0.60, 1.26, 0.72, None),
     ("betta",         "BETTA",   "betta.png",         148, 100, 8.2, SP_SURFACE_BREATHER | SP_CENTERPIECE,    0, 0x0B, 0.54, 1.18, 1.28,
      [(122, 47), (131, 47), (134, 47), (131, 47), (122, 47), (116, 50), (102, 54), (77, 55)]),
     ("pleco",         "PLECO",   "pleco.png",         144, 78, 12.0, SP_BOTTOM | SP_GLASS_GRAZER,             4, 0x05, 0.72, 1.16, 0.70, None),
-    # New Coral Reef Marine species
+    # Marine species.
     ("clownfish",     "CLOWN",   "clownfish.png",     128, 72, 10.2, SP_MARINE | SP_ANEMONE_HOST | SP_CAN_BREED, 3, 0x0F, 0.84, 0.96, 1.18, None),
     ("blue-tang",     "BTANG",   "blue-tang.png",     144, 88,  9.2, SP_MARINE | SP_SCHOOLING | SP_CENTERPIECE,  1, 0x0F, 1.08, 1.18, 0.92, None),
     ("yellow-tang",   "YTANG",   "yellow-tang.png",   144, 92,  8.6, SP_MARINE | SP_SCHOOLING | SP_CENTERPIECE,  2, 0x0F, 1.02, 1.14, 0.90, None),
@@ -189,171 +189,107 @@ def pack_shly_layer(im: Image.Image, z_plane: int) -> bytes:
     return header + offsets_bytes + bytes(stream)
 
 
-def reef_occluder_and_depth(plate: Image.Image):
-    """Build multi-layer soft-feathered depth occlusion for Coral Reef left & right reef bommies."""
-    arr = np.asarray(plate, dtype=np.float32)
-    h, w, _ = arr.shape
-    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-
-    # Left and right coral reef rock formations (leave open turquoise water & central sand canyon clear!)
-    yy, xx = np.mgrid[0:h, 0:w]
-    # Coral pixels have distinct chromatic warmth/purple/green OR dark textured reef rock vs bright cyan water/white sand
-    is_water = (b > r * 1.18) & (g > r * 1.08) & (b > 90) & (yy < 400)
-    is_white_sand = (r > 145) & (g > 155) & (b > 140) & (xx > 220) & (xx < 780) & (yy > 340)
-    left_zone = (xx < 350) & (yy > 70)
-    right_zone = (xx > 660) & (yy > 50)
-    near_left = (xx < 275) & (yy > 340)
-    near_right = (xx > 715) & (yy > 320)
-
-    mid_reef = (left_zone | right_zone) & (~is_water) & (~is_white_sand)
-    near_reef = (near_left | near_right) & (~is_water) & (~is_white_sand)
-
-    # Smooth morphological cleanup & soft anti-aliased edge feathering
-    mid_img = Image.fromarray((mid_reef * 255).astype(np.uint8), "L")
-    mid_img = mid_img.filter(ImageFilter.MedianFilter(3))
-    mid_soft = np.asarray(mid_img.filter(ImageFilter.GaussianBlur(1.4)), dtype=np.float32) / 255.0
-
-    near_img = Image.fromarray((near_reef * 255).astype(np.uint8), "L")
-    near_img = near_img.filter(ImageFilter.MedianFilter(3))
-    near_soft = np.asarray(near_img.filter(ImageFilter.GaussianBlur(1.4)), dtype=np.float32) / 255.0
-
-    depth = np.zeros((h, w), dtype=np.uint8)
-    # Layer 7 (z ~ 0) for mid coral formations, Layer 12 (z ~ +88) for near foreground coral/anemones
-    mid_a = np.rint(mid_soft * 15).astype(np.uint8)
-    near_a = np.rint(near_soft * 15).astype(np.uint8)
-    depth[mid_a > 0] = (7 << 4) | mid_a[mid_a > 0]
-    depth[near_a > 0] = (12 << 4) | near_a[near_a > 0]
-
-    mask_1bit = Image.fromarray(((mid_soft > 0.5) | (near_soft > 0.5)).astype(np.uint8) * 255, "L").convert("1")
-    return mask_1bit, depth
+def _feather_mask(mask, radius):
+    pixels = (mask * 255).astype(np.uint8)
+    blurred = Image.fromarray(pixels).filter(ImageFilter.GaussianBlur(radius))
+    return np.asarray(blurred, dtype=np.float32) / 255.0
 
 
-def build_4tier_depth(spec_id: str, plate: Image.Image, base_mask: Image.Image):
-    """Build 4-tier physical Z-depth occlusion maps (0.00ms extra runtime cost!) so fish weave
-    between far stems, rear roots/boulders, central driftwood/coral, and front-glass foliage!"""
+def habitat_maps(spec_id: str, plate: Image.Image):
+    """Build the foreground mask and the packed layer/coverage depth map."""
     arr = np.asarray(plate.convert("RGB"), dtype=np.float32)
     h, w, _ = arr.shape
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     yy, xx = np.mgrid[0:h, 0:w]
-    base = np.asarray(base_mask.convert("L"), dtype=np.uint8)
     depth = np.zeros((h, w), dtype=np.uint8)
 
     def paint_tier(mask_bool: np.ndarray, layer_idx: int, blur_r=1.35):
-        soft = np.asarray(Image.fromarray((mask_bool.astype(np.uint8) * 255), "L")
-                          .filter(ImageFilter.GaussianBlur(blur_r)), dtype=np.float32) / 255.0
-        a = np.rint(soft * 15).astype(np.uint8)
-        nz = a > 0
-        # Only overwrite if this tier is closer than an existing layer
-        cur_layer = depth >> 4
-        upd = nz & (layer_idx >= cur_layer)
-        depth[upd] = ((layer_idx & 15) << 4) | a[upd]
+        a = np.rint(_feather_mask(mask_bool, blur_r) * 15).astype(np.uint8)
+        # Tiers are painted from back to front.
+        covered = a > 0
+        depth[covered] = (layer_idx << 4) | a[covered]
 
     if spec_id == "wood":
-        # Tier 1 (layer 3, z=-74): far dense stem foliage along upper-left & upper-right walls
+        mask = planted_tank(plate)
+        for point in [(438, 518), (1006, 454)]:
+            mask.putpixel(point, 0)
+        wood = np.asarray(mask)
         far_stems = (((xx < 310) & (yy > 65) & (yy < 450)) | ((xx > 720) & (yy > 40) & (yy < 360))) & (g > b + 6) & (g > 35)
         paint_tier(far_stems, 3, blur_r=1.5)
-        # Tier 2 (layer 6, z=-20): rear driftwood roots & mid-distance foliage
-        paint_tier(base > 128, 6, blur_r=1.3)
-        # Tier 3 (layer 9, z=+34): sweeping main mossy driftwood trunk & central branch
-        main_wood = (base > 128) & (xx > 405) & (xx < 945) & (yy > 155) & (yy < 485)
+        paint_tier(wood, 6, blur_r=1.3)
+        main_wood = wood & (xx > 405) & (xx < 945) & (yy > 155) & (yy < 485)
         paint_tier(main_wood, 9, blur_r=1.3)
-        # Tier 4 (layer 13, z=+106): front-right glossy Java fern & front-left mossy rocks
-        front_fern = (base > 128) & (xx > 755) & (yy > 365)
+        front_fern = wood & (xx > 755) & (yy > 365)
         front_left = (xx < 275) & (yy > 410) & (g > b + 8) & (r < 140)
         paint_tier(front_fern | front_left, 13, blur_r=1.4)
     elif spec_id == "river":
-        # Tier 1 (layer 4, z=-56): distant rear stone ridge
+        mask = foreground(RIVER_ROCKS)
         far_ridge = (xx > 395) & (xx < 640) & (yy > 275) & (yy < 445) & ((r + g + b) < 520)
         paint_tier(far_ridge, 4, blur_r=1.4)
-        # Tier 2 (layer 8, z=+16): main sunlit boulder
-        paint_tier(base > 128, 8, blur_r=1.3)
-        # Tier 3 (layer 12, z=+88): front-left foreground river stones + right Vallisneria blades
-        near = Image.new("L", (W_PLATE, H_PLATE), 0)
-        d = ImageDraw.Draw(near)
-        for poly in RIVER_ROCKS[1:]:
-            d.polygon(poly, fill=255)
-        near_m = np.asarray(near) > 128
+        paint_tier(np.asarray(mask), 8, blur_r=1.3)
+        near_m = np.asarray(foreground(RIVER_ROCKS[1:]))
         right_grass = (xx > 835) & (yy > 135) & (yy < 480) & (g > r + 4) & (b < g + 25)
         paint_tier(near_m | right_grass, 12, blur_r=1.35)
     elif spec_id == "blackwater":
-        # Tier 1 (layer 4, z=-56): rear hanging vertical roots on right
+        mask = foreground(BLACKWATER_LEAVES)
+        mask.putpixel((773, 484), 0)
         rear_roots = (xx > 815) & (yy > 30) & (yy < 440) & (r > b + 28) & (r > 52)
         paint_tier(rear_roots, 4, blur_r=1.1)
-        # Tier 2 (layer 8, z=+16): iconic glowing curled central Catappa leaf
-        paint_tier(base > 128, 8, blur_r=1.3)
-        # Tier 3 (layer 13, z=+106): closest front-glass botanical leaves
-        near = Image.new("L", (W_PLATE, H_PLATE), 0)
-        d = ImageDraw.Draw(near)
-        for poly in BLACKWATER_LEAVES[1:]:
-            d.polygon(poly, fill=255)
-        paint_tier(np.asarray(near) > 128, 13, blur_r=1.35)
+        paint_tier(np.asarray(mask), 8, blur_r=1.3)
+        paint_tier(np.asarray(foreground(BLACKWATER_LEAVES[1:])), 13, blur_r=1.35)
     else:
-        # Coral Reef: 4 physical coral canyon depth tiers!
         is_water = (b > r * 1.18) & (g > r * 1.08) & (b > 90) & (yy < 400)
         is_white_sand = (r > 145) & (g > 155) & (b > 140) & (xx > 220) & (xx < 780) & (yy > 340)
         solid = (~is_water) & (~is_white_sand)
-        # Tier 1 (layer 4, z=-56): deeper mid-canyon reef walls
         mid_wall = solid & (((xx > 240) & (xx < 430) & (yy > 235) & (yy < 465)) |
                             ((xx > 585) & (xx < 765) & (yy > 235) & (yy < 465)))
         paint_tier(mid_wall, 4, blur_r=1.4)
-        # Tier 2 (layer 8, z=+16): left & right branching staghorn & sea fan walls
         main_reef = solid & (((xx < 350) & (yy > 70)) | ((xx > 660) & (yy > 50)))
+        silhouette = Image.fromarray(main_reef.astype(np.uint8) * 255)
+        silhouette = silhouette.filter(ImageFilter.MedianFilter(3)).filter(ImageFilter.GaussianBlur(1.4))
+        mask = silhouette.point(lambda value: 255 if value > 127 else 0, mode="1")
         paint_tier(main_reef, 8, blur_r=1.35)
-        # Tier 3 (layer 13, z=+106): closest front-left & front-right soft pink anemones & coral ledges
         near_reef = solid & (((xx < 275) & (yy > 345)) | ((xx > 715) & (yy > 325)))
         paint_tier(near_reef, 13, blur_r=1.35)
-    return depth
+    return mask, depth
 
 
 def apply_far_dof_bokeh(plate: Image.Image, depth: np.ndarray, spec: dict = None,
                         patch_boxes=None, blur_r=2.8) -> Image.Image:
-    """Apply cinematic 3-zone DSLR optical depth-of-field, subtle far-water volumetric god-rays,
-    focal-plane micro-clarity, and recessed 3D glass framing strictly outside all SHAN patches."""
-    arr = np.asarray(plate.convert("RGB"), dtype=np.float32)
+    """Grade the plate by depth while preserving the colors beneath video patches."""
+    rgb = plate.convert("RGB")
+    arr = np.asarray(rgb, dtype=np.float32)
     h, w, _ = arr.shape
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     layer = depth >> 4
 
-    # Build strict SHAN-safe mask (0.0 inside every SHAN patch + 10px feathered margin -> zero seam!)
     safe = np.ones((h, w), dtype=np.float32)
     if patch_boxes:
-        for (px, py, pw, ph) in patch_boxes:
-            x0, y0 = max(0, px - 4), max(0, py - 4)
-            x1, y1 = min(w, px + pw + 4), min(h, py + ph + 4)
-            safe[y0:y1, x0:x1] = 0.0
-        safe = np.asarray(Image.fromarray((safe * 255.0).astype(np.uint8), "L")
-                          .filter(ImageFilter.GaussianBlur(6.0)), dtype=np.float32) / 255.0
-        # Guarantee exact 0.0 inside original SHAN boxes + 2px guard
-        for (px, py, pw, ph) in patch_boxes:
-            x0, y0 = max(0, px - 2), max(0, py - 2)
-            x1, y1 = min(w, px + pw + 2), min(h, py + ph + 2)
-            safe[y0:y1, x0:x1] = 0.0
+        def clear_patches(margin):
+            for x, y, width, height in patch_boxes:
+                safe[max(0, y - margin):min(h, y + height + margin),
+                     max(0, x - margin):min(w, x + width + margin)] = 0.0
 
-    # Zone 1: Far open background (layer == 0, y in 84..435) -> creamy 2.8px DSLR bokeh + aerial haze + soft god-rays
-    far_blur = np.asarray(plate.convert("RGB").filter(ImageFilter.GaussianBlur(blur_r)), dtype=np.float32)
-    mid_blur = np.asarray(plate.convert("RGB").filter(ImageFilter.GaussianBlur(1.25)), dtype=np.float32)
+        clear_patches(4)
+        safe = _feather_mask(safe, 6.0)
+        clear_patches(2)  # Restore exact source colors up to the feathered margin.
+
+    far_blur = np.asarray(rgb.filter(ImageFilter.GaussianBlur(blur_r)), dtype=np.float32)
+    mid_blur = np.asarray(rgb.filter(ImageFilter.GaussianBlur(1.25)), dtype=np.float32)
     v_far = np.clip((yy - 82.0) / 40.0, 0.0, 1.0) * np.clip((445.0 - yy) / 85.0, 0.0, 1.0)
-    far_raw = ((layer == 0).astype(np.float32)) * v_far * safe
-    mid_raw = (((layer >= 1) & (layer <= 4)).astype(np.float32)) * v_far * safe
-    far_m = np.asarray(Image.fromarray((far_raw * 255.0).astype(np.uint8), "L")
-                       .filter(ImageFilter.GaussianBlur(4.0)), dtype=np.float32) / 255.0
-    mid_m = np.asarray(Image.fromarray((mid_raw * 255.0).astype(np.uint8), "L")
-                       .filter(ImageFilter.GaussianBlur(3.0)), dtype=np.float32) / 255.0
-    far_m *= safe
-    mid_m *= safe
+    far_m = _feather_mask((layer == 0) * v_far * safe, 4.0) * safe
+    mid_m = _feather_mask(((layer >= 1) & (layer <= 4)) * v_far * safe, 3.0) * safe
 
     out = arr * (1.0 - far_m[:, :, None] * 0.84) + far_blur * (far_m[:, :, None] * 0.84)
     out = out * (1.0 - mid_m[:, :, None] * 0.52) + mid_blur * (mid_m[:, :, None] * 0.52)
 
-    # Subtle underwater aerial-perspective veil + volumetric overhead sunlight shafts in deep far water
+    # Add light shafts and haze to distant water.
     if spec is not None:
         fog_rgb = np.array(spec.get("fog", (24, 78, 56)), dtype=np.float32)
         amb_rgb = np.array(spec.get("ambient", (228, 246, 214)), dtype=np.float32)
         sun_dx = float(spec.get("sun_dx", 12)) * 0.025
-        # Soft deep-water aerial separation (makes far background visibly recede behind sharp hardscape!)
         haze_w = far_m[:, :, None] * 0.11
         out = out * (1.0 - haze_w) + fog_rgb[None, None, :] * haze_w
-        # 3 gentle diagonal volumetric sunbeams in upper-mid open water
         sx = xx - yy * sun_dx
         beams = (np.exp(-((sx - 340.0) / 78.0) ** 2) * 0.75 +
                  np.exp(-((sx - 535.0) / 96.0) ** 2) * 1.00 +
@@ -362,15 +298,12 @@ def apply_far_dof_bokeh(plate: Image.Image, depth: np.ndarray, spec: dict = None
         ray_mask = (far_m * 0.85 + mid_m * 0.35) * beams * ray_v * (float(spec.get("sun_power", 150)) / 255.0)
         out = out + (amb_rgb[None, None, :] - out) * (ray_mask[:, :, None] * 0.14)
 
-    # Zone 2: Focal hardscape (layer >= 6) + sunlit sandbed -> subtle macro micro-clarity sharpening!
-    sharp_zone = (((layer >= 6) | (yy > 430.0)).astype(np.float32)) * safe
-    sharp_m = np.asarray(Image.fromarray((sharp_zone * 255.0).astype(np.uint8), "L")
-                         .filter(ImageFilter.GaussianBlur(2.5)), dtype=np.float32) / 255.0
-    sharp_m *= safe
+    # Sharpen foreground surfaces and the sand bed.
+    sharp_m = _feather_mask(((layer >= 6) | (yy > 430.0)) * safe, 2.5) * safe
     detail = arr - mid_blur
     out = out + detail * (sharp_m[:, :, None] * 0.22)
 
-    # Zone 3: Subtle recessed 3D glass-box corner/edge vignette (purely outside SHAN patches!)
+    # Darken the edges of the plate.
     nx = (xx - w * 0.5) / (w * 0.5)
     ny = (yy - h * 0.5) / (h * 0.5)
     edge_r2 = np.clip(nx * nx * 0.72 + ny * ny * 0.42 - 0.52, 0.0, 1.0)
@@ -458,6 +391,26 @@ def pack_shan_cinemagraph(video_path: Path, patch_boxes, n_frames=14, fps_hz=8):
 
         hdr = struct.pack("<4sBBHII", b"SHAN", len(patch_boxes), fps_hz, 0, cur_off, 0)
         return Image.fromarray(base_f0, "RGB"), bytes(hdr) + bytes(table) + bytes(payload)
+
+
+def _valid_shan(path):
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        header = stream.read(16)
+        if len(header) != 16:
+            return False
+        magic, count, fps, _, total, _ = struct.unpack("<4sBBHII", header)
+        if magic != b"SHAN" or not (1 <= count <= 4 and 1 <= fps <= 60) or total != size:
+            return False
+        start = 16 + 20 * count
+        table = stream.read(20 * count)
+        if len(table) != 20 * count:
+            return False
+    for x, y, w, h, frames, _, palette, data in struct.iter_unpack("<hhhhHHII", table):
+        if not (0 <= x < x + w <= W_PLATE and 0 <= y < y + h <= H_PLATE and 2 <= frames <= 64
+                and start <= palette <= size - 512 and start <= data <= size - w * h * frames):
+            return False
+    return True
 
 
 def pack_habitat_bin(spec):
@@ -549,30 +502,12 @@ def main():
                         help="Directory containing <id>_cinemagraph.mp4 seamless loops to pack into anim.shn")
     args = parser.parse_args()
 
-    # UNIFIED FULL-WIDTH zero-split cinemagraph regions (ZERO center split, BOTH sides move in unison!):
-    # 8 seamless keyframes @ 3 keyfps -> temporally cross-faded at silky 15 Hz in C (~1.3-1.6 MiB per scene)!
+    # Each rectangle keeps one animated region registered to its plate.
     CINEMAGRAPH_PATCHES = {
-        "wood": [
-            (0,   0,   1024, 72),  # FULL-WIDTH unbroken shimmering emerald water surface & upper sunbeams
-            (0,   72,  256, 192),  # Left lush swaying Vallisneria & aquatic stems
-            (200, 492, 460, 108),  # Full sunlit sandy riverbed dappled sunlight caustics
-        ],
-        "river": [
-            (0,   0,   1024, 80),  # FULL-WIDTH unbroken crystal turquoise water surface & diagonal sunbeams
-            (848, 104, 176, 200),  # Right gracefully swaying Vallisneria grass blades
-            (460, 456, 440, 144),  # Full sunlit white sand & foreground pebble caustics
-        ],
-        "blackwater": [
-            (0,   0,   1024, 84),  # FULL-WIDTH unbroken warm golden water surface & volumetric sunbeam canopy
-            (808, 84,  216, 220),  # Right gently swaying vertical hanging roots
-            (296, 360, 232, 136),  # Center curled Catappa leaf warm sunlit shimmer
-        ],
-        "reef": [
-            (0,   0,   1024, 76),  # FULL-WIDTH unbroken sparkling turquoise ocean surface & sunbeams!
-            (0,   164, 240, 184),  # LEFT waving purple sea fan & branching corals (in sync with right!)
-            (748, 84,  256, 188),  # RIGHT waving purple sea fan & pink soft corals
-            (312, 460, 400, 140),  # Full central sunlit white coral sand canyon caustics
-        ],
+        "wood": [(0, 0, 1024, 72), (0, 72, 256, 192), (200, 492, 460, 108)],
+        "river": [(0, 0, 1024, 80), (848, 104, 176, 200), (460, 456, 440, 144)],
+        "blackwater": [(0, 0, 1024, 84), (808, 84, 216, 220), (296, 360, 232, 136)],
+        "reef": [(0, 0, 1024, 76), (0, 164, 240, 184), (748, 84, 256, 188), (312, 460, 400, 140)],
     }
 
     videos = {}
@@ -591,7 +526,6 @@ def main():
     manifest = {"version": 2, "habitats": [], "species": [], "stocks": []}
     total_bytes = 0
 
-    # 1. Pack all 4 rich habitats (optional wide 3-layer SHLY diorama when --diorama is passed)
     for spec in HABITATS_CATALOG:
         hdir = OUT / spec["dir"]
         hdir.mkdir(parents=True, exist_ok=True)
@@ -611,7 +545,6 @@ def main():
             (hdir / "mid.lay").write_bytes(mid_blob)
             (hdir / "fore.lay").write_bytes(fore_blob)
 
-            # Remove obsolete 600KB flat depth.bin (replaced by zero-overhead RLE mid.lay + fore.lay!)
             for stale in ("depth.bin", "anim.shn"):
                 (hdir / stale).unlink(missing_ok=True)
 
@@ -630,80 +563,50 @@ def main():
             print(f"    total={sz/1024:.0f} KiB")
             continue
 
-        anim_bytes = b""
+        anim_path = hdir / "anim.shn"
         vid_path = videos.get(spec["id"])
-        if not vid_path and not args.still and (hdir / "anim.shn").is_file():
-            # Upgrade existing SHAN habitats in-place with 4-tier depth.bin + safe far-background DSLR DoF!
-            files = {"plate.rgb565": W_PLATE*H_PLATE*2, "mask.bin": W_PLATE*H_PLATE//8,
-                     "depth.bin": W_PLATE*H_PLATE}
-            for filename, expected_size in files.items():
+        if not vid_path and not args.still and anim_path.is_file():
+            # The shipped video plate is already graded. Reuse it with its matching depth and mask.
+            for filename, size in (("plate.rgb565", W_PLATE * H_PLATE * 2),
+                                   ("mask.bin", W_PLATE * H_PLATE // 8),
+                                   ("depth.bin", W_PLATE * H_PLATE)):
                 piece = hdir / filename
-                if not piece.is_file() or piece.stat().st_size != expected_size:
+                if not piece.is_file() or piece.stat().st_size != size:
                     parser.error(f"missing or invalid video companion: {piece}")
-            raw565 = np.fromfile(hdir / "plate.rgb565", dtype="<u2").reshape(H_PLATE, W_PLATE)
-            pr = (((raw565 >> 11) & 31) << 3); pr |= pr >> 5
-            pg = (((raw565 >> 5) & 63) << 2); pg |= pg >> 6
-            pb = ((raw565 & 31) << 3); pb |= pb >> 5
-            plate_im = Image.fromarray(np.dstack([pr, pg, pb]).astype(np.uint8), "RGB")
-            mask_im = Image.frombytes("1", (W_PLATE, H_PLATE), (hdir / "mask.bin").read_bytes())
-            depth = build_4tier_depth(spec["id"], plate_im, mask_im)
+            if not _valid_shan(anim_path):
+                parser.error(f"invalid animation: {anim_path}")
+        else:
+            patches = CINEMAGRAPH_PATCHES[spec["id"]] if vid_path else None
+            if vid_path:
+                plate, anim_bytes = pack_shan_cinemagraph(vid_path, patches, n_frames=8, fps_hz=3)
+            else:
+                plate = Image.open(ASSETS / spec["jpg"]).convert("RGB")
+            if plate.size != (W_PLATE, H_PLATE):
+                parser.error(f"expected {W_PLATE}x{H_PLATE} for {spec['id']}")
+
+            mask, depth = habitat_maps(spec["id"], plate)
+            graded = apply_far_dof_bokeh(plate, depth, spec, patches)
+            (hdir / "plate.rgb565").write_bytes(pack_rgb565_any(graded))
+            (hdir / "mask.bin").write_bytes(mask.tobytes())
             (hdir / "depth.bin").write_bytes(depth.tobytes())
-            plate_dof = apply_far_dof_bokeh(plate_im, depth, spec=spec, patch_boxes=CINEMAGRAPH_PATCHES.get(spec["id"]))
-            (hdir / "plate.rgb565").write_bytes(pack_rgb565_any(plate_dof))
-            (hdir / "habitat.bin").write_bytes(pack_habitat_bin(spec))
-            size = sum((hdir / f).stat().st_size for f in (*files, "anim.shn", "habitat.bin"))
-            total_bytes += size
-            manifest["habitats"].append({"id": spec["id"], "label": spec["label"], "dir": spec["dir"],
-                                         "marine": bool(spec["is_marine"]), "diorama_3d": False,
-                                         "cinemagraph": True})
-            print(f"Habitat {spec['id']}: upgraded 4-tier depth + far DSLR DoF (preserved SHAN video)")
-            continue
-        if vid_path:
-            plate, anim_bytes = pack_shan_cinemagraph(
-                vid_path, CINEMAGRAPH_PATCHES[spec["id"]], n_frames=8, fps_hz=3
-            )
-            (hdir / "anim.shn").write_bytes(anim_bytes)
-        else:
-            plate = Image.open(ASSETS / spec["jpg"]).convert("RGB")
-            old_anim = hdir / "anim.shn"
-            if old_anim.exists():
-                old_anim.unlink()
-        assert plate.size == (W_PLATE, H_PLATE), f"Expected 1024x600 for {spec['jpg']}"
-
-        if spec["id"] == "wood":
-            mask = planted_tank(plate)
-            for pt in [(438, 518), (1006, 454)]:
-                mask.putpixel(pt, 0)
-        elif spec["id"] == "river":
-            mask = foreground(RIVER_ROCKS)
-        elif spec["id"] == "blackwater":
-            mask = foreground(BLACKWATER_LEAVES)
-            mask.putpixel((773, 484), 0)
-        else:
-            mask, _ = reef_occluder_and_depth(plate)
-
-        depth = build_4tier_depth(spec["id"], plate, mask)
-        plate_dof = apply_far_dof_bokeh(plate, depth, spec=spec, patch_boxes=CINEMAGRAPH_PATCHES.get(spec["id"]) if anim_bytes else None)
-        rgb565 = pack_rgb565_any(plate_dof)
-        (hdir / "plate.rgb565").write_bytes(rgb565)
+            if vid_path:
+                anim_path.write_bytes(anim_bytes)
+            else:
+                anim_path.unlink(missing_ok=True)
 
         for stale in ("mid.lay", "fore.lay"):
-            sp = hdir / stale
-            if sp.exists():
-                sp.unlink()
-        (hdir / "mask.bin").write_bytes(mask.tobytes())
-        (hdir / "depth.bin").write_bytes(depth.tobytes())
+            (hdir / stale).unlink(missing_ok=True)
         (hdir / "habitat.bin").write_bytes(pack_habitat_bin(spec))
-        sz = len(rgb565) + len(mask.tobytes()) + depth.nbytes + len(anim_bytes) + 178
-        total_bytes += sz
+        anim_size = anim_path.stat().st_size if anim_path.is_file() else 0
+        size = anim_size + sum((hdir / name).stat().st_size for name in
+                               ("plate.rgb565", "mask.bin", "depth.bin", "habitat.bin"))
+        total_bytes += size
         manifest["habitats"].append({
             "id": spec["id"], "label": spec["label"], "dir": spec["dir"],
-            "marine": bool(spec["is_marine"]), "diorama_3d": False, "cinemagraph": bool(anim_bytes),
+            "marine": bool(spec["is_marine"]), "diorama_3d": False, "cinemagraph": bool(anim_size),
         })
-        anim_str = f" + SHAN {len(anim_bytes)/1024:.0f} KiB" if anim_bytes else ""
-        print(f"Habitat {spec['id']:10s} ({spec['label']}): {sz/1024:.0f} KiB{anim_str}")
+        print(f"Habitat {spec['id']:10s} ({spec['label']}): {size/1024:.0f} KiB")
 
-    # 2. Pack all 18 species into individual self-contained SHL5 files!
     for spec in SPECIES_CATALOG:
         sp_id, label = spec[0], spec[1]
         rel = f"species/{sp_id}.sh5"
@@ -722,7 +625,7 @@ def main():
             "bytes": blob_len,
         })
 
-    # 3. Pack binary index SHP2 (pack.bin) + JSON manifest (pack.json)
+    # SHP2 indexes habitats, species and stocks in catalog order.
     buf = bytearray()
     buf += struct.pack("<4sBBBB", b"SHP2", len(HABITATS_CATALOG), len(SPECIES_CATALOG), len(STOCKS_CATALOG), 0)
     for spec in HABITATS_CATALOG:

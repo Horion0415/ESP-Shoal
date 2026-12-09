@@ -3,37 +3,64 @@
 """Sync an ESP-Shoal asset pack directly to a board's microSD card over serial."""
 
 import argparse
+import re
 import struct
 import sys
 import time
 import zlib
 from pathlib import Path
 
-try:
-    import serial
-except ImportError:
-    sys.exit("pyserial required: pip install pyserial")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def read_token(ser, prefixes, timeout=10.0):
+def open_device(port, baud=115200):
+    try:
+        import serial
+    except ImportError as exc:
+        raise RuntimeError("Install USB support with: python -m pip install pyserial") from exc
+
+    ser = serial.Serial(baudrate=baud, timeout=0.05, write_timeout=5, exclusive=True)
+    ser.port = port
+    ser.dtr = ser.rts = False
+    ser.open()
+    return ser
+
+
+def read_token(ser, prefixes, timeout=10, on_line=None):
+    prefixes = (prefixes,) if isinstance(prefixes, str) else tuple(prefixes)
     deadline = time.monotonic() + timeout
     line = bytearray()
     while time.monotonic() < deadline:
-        # read_until leaves a coalesced ACK and SDPUT_OK available as two replies.
+        # Keep a coalesced ACK and SDPUT_OK available as separate replies.
         chunk = ser.read_until(b"\n", size=1024)
-        if not chunk:
-            continue
         line.extend(chunk)
         if chunk.endswith(b"\n"):
-            text = line.decode("utf-8", errors="replace").strip()
-            if "shoal: " in text:
-                text = text.split("shoal: ", 1)[1]
-            if text.startswith(prefixes):
-                return text
+            raw = ANSI.sub("", line.decode("utf-8", errors="replace")).strip()
             line.clear()
+            reply = raw.partition("shoal: ")[2] if "shoal: " in raw else raw
+            if raw and on_line:
+                on_line(raw)
+            if reply.startswith(prefixes):
+                return reply
         elif len(line) > 4096:
             line.clear()
-    raise TimeoutError(f"Timed out waiting for {prefixes}")
+    raise TimeoutError(f"Timed out waiting for {'/'.join(prefixes)}")
+
+
+def send_blocks(ser, data, error_reply, on_line=None):
+    """Retry only blocks explicitly rejected by the receiver."""
+    for pos in range(0, len(data), 4096):
+        block = data[pos:pos + 4096]
+        payload = block + struct.pack("<I", zlib.crc32(block))
+        for _ in range(4):
+            ser.write(payload)
+            ack = read_token(ser, ("ACK", "NAK", error_reply), on_line=on_line)
+            if ack == "ACK":
+                break
+            if ack != "NAK":
+                raise ValueError(f"Write failed at offset {pos}: {ack}")
+        else:
+            raise ValueError(f"Too many NAK retries at offset {pos}")
 
 
 def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
@@ -56,14 +83,7 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
     total_bytes = sum(p.stat().st_size for p in files)
     print(f"Syncing {len(files)} files ({total_bytes / 1048576:.2f} MiB) to {port} @ {fast_baud or baud}...")
 
-    ser = serial.Serial()
-    ser.port = port
-    ser.baudrate = baud
-    ser.timeout = 0.05
-    ser.dtr = False
-    ser.rts = False
-    ser.open()
-    with ser:
+    with open_device(port, baud) as ser:
         ser.reset_input_buffer()
         # Drain any boot banner (including 1.5s SD pack load pause) until SHOAL_READY or quiet.
         t_quiet = time.monotonic()
@@ -122,24 +142,7 @@ def sync_pack(port, baud, pack_dir: Path, reload_after=True, fast_baud=0):
                 if not resp.startswith("SDPUT_READY"):
                     raise RuntimeError(f"Board rejected {rel}: {resp}")
 
-                pos = 0
-                chunk_sz = 4096
-                while pos < len(data):
-                    block = data[pos : pos + chunk_sz]
-                    bcrc = zlib.crc32(block) & 0xFFFFFFFF
-                    payload = block + struct.pack("<I", bcrc)
-                    for attempt in range(4):
-                        ser.write(payload)
-                        ser.flush()
-                        ack = read_token(ser, ("ACK", "NAK", "SDPUT_ERR"), timeout=10.0)
-                        if ack == "ACK":
-                            break
-                        if ack.startswith("SDPUT_ERR"):
-                            raise RuntimeError(f"Write error on {rel}: {ack}")
-                    else:
-                        raise RuntimeError(f"Too many NAK retries on {rel} at offset {pos}")
-                    pos += len(block)
-
+                send_blocks(ser, data, "SDPUT_ERR")
                 done = read_token(ser, ("SDPUT_OK", "SDPUT_ERR"), timeout=10.0)
                 if done != "SDPUT_OK":
                     raise RuntimeError(f"Final verify failed for {rel}: {done}")

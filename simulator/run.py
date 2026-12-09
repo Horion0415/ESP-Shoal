@@ -12,10 +12,12 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from contextlib import closing
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+from device import DeviceLink, serial_ports
 from gsp_session import Backend, open_session
 from sd_export import export_pack
 
@@ -49,16 +51,23 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.send_header("Location", "/?" + urlencode({"ws": self.server.ws_url}))
             self.end_headers()
             return
+        if parsed.path == "/api/device/ports":
+            try:
+                self._send_json({"ports": serial_ports()})
+            except ImportError:
+                self._send_json({"ports": [], "error": "Install pyserial in the Python environment running Studio."})
+            return
         if parsed.path == "/api/state":
             st_file = self.server.state_file
             if st_file and st_file.is_file():
                 try:
                     data = json.loads(st_file.read_text(encoding="utf-8"))
+                    data["device"] = self.server.device.status()
                     self._send_json(data)
                     return
                 except Exception:
                     pass
-            self._send_json({"ready": False})
+            self._send_json({"ready": False, "device": self.server.device.status()})
             return
         if parsed.path == "/api/manifest":
             mf = self.server.assets_dir / "pack.json"
@@ -120,6 +129,24 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Expected a JSON object."}, status=400)
             return
 
+        if parsed.path == "/api/device":
+            try:
+                action = body.get("action")
+                if action == "connect":
+                    port = body.get("port")
+                    if not isinstance(port, str) or port not in {p["port"] for p in serial_ports()}:
+                        raise ValueError("Select an available USB serial port.")
+                    self.server.device.select(port)
+                elif action == "disconnect":
+                    self.server.device.select("")
+                elif action == "layout":
+                    self.server.device.request(action)
+                else:
+                    raise ValueError("Unknown USB action.")
+                self._send_json({"ok": True, "device": self.server.device.status()})
+            except (ImportError, OSError, ValueError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
         if parsed.path == "/api/cmd":
             cmd = body.get("cmd")
             if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 256 or not cmd.isascii() or not cmd.isprintable():
@@ -196,36 +223,40 @@ def host(args):
             ) as session,
         ):
             info, process, app = session
-            address = urlsplit(info["browser"]).netloc
-            server.ws_url = f"ws://{address}/ws"
-            server.ctrl_file = ctrl_file
-            server.state_file = state_file
-            server.assets_dir = args.assets_dir
-            server.ctrl_lock = threading.Lock()
-            server.export_lock = threading.Lock()
-            server.checker = checker
-            url = f"http://127.0.0.1:{server.server_port}/?" + urlencode(
-                {"ws": server.ws_url}
-            )
-            print(
-                f"ESP-Shoal Studio {url}\nAssets {args.assets_dir}\nGSP control {info['api']}",
-                flush=True,
-            )
-            if args.ready_file:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", dir=args.ready_file.parent, delete=False
-                ) as handle:
-                    json.dump({**info, "url": url, "ws": server.ws_url}, handle)
-                Path(handle.name).replace(args.ready_file)
-            if not args.no_browser:
-                webbrowser.open(url)
-            server.timeout = 0.25
-            while process.poll() is None and app.poll() is None:
-                server.handle_request()
-            if app.returncode:
-                raise RuntimeError(f"Aquarium backend exited with code {app.returncode}")
-            if process.returncode:
-                raise RuntimeError(f"GSP host exited with code {process.returncode}")
+            with closing(DeviceLink(backend, info["api"], args.layout)) as device:
+                server.device = device
+                if args.device:
+                    device.select(args.device)
+                address = urlsplit(info["browser"]).netloc
+                server.ws_url = f"ws://{address}/ws"
+                server.ctrl_file = ctrl_file
+                server.state_file = state_file
+                server.assets_dir = args.assets_dir
+                server.ctrl_lock = threading.Lock()
+                server.export_lock = threading.Lock()
+                server.checker = checker
+                url = f"http://127.0.0.1:{server.server_port}/?" + urlencode(
+                    {"ws": server.ws_url}
+                )
+                print(
+                    f"ESP-Shoal Studio {url}\nAssets {args.assets_dir}\nGSP control {info['api']}",
+                    flush=True,
+                )
+                if args.ready_file:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", dir=args.ready_file.parent, delete=False
+                    ) as handle:
+                        json.dump({**info, "url": url, "ws": server.ws_url}, handle)
+                    Path(handle.name).replace(args.ready_file)
+                if not args.no_browser:
+                    webbrowser.open(url)
+                server.timeout = 0.25
+                while process.poll() is None and app.poll() is None:
+                    server.handle_request()
+                if app.returncode:
+                    raise RuntimeError(f"Aquarium backend exited with code {app.returncode}")
+                if process.returncode:
+                    raise RuntimeError(f"GSP host exited with code {process.returncode}")
 
 
 def main():
@@ -247,6 +278,8 @@ def main():
         choices=range(1, 24),
         help="base fish population, plus one bottom feeder",
     )
+    parser.add_argument("--device", metavar="PORT", help="connect a board's USB serial port on startup")
+    parser.add_argument("--layout", type=Path, metavar="SCENE", help="GSP scene JSON to compile for USB layout pushes")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument(
         "--prepare",
@@ -267,6 +300,12 @@ def main():
     )
     parser.add_argument("--report-dir", type=Path, help="new scenario report directory")
     args = parser.parse_args()
+    if (args.device or args.layout) and (args.prepare or args.scenario):
+        parser.error("--device and --layout require an interactive Studio session")
+    if args.layout:
+        args.layout = args.layout.resolve()
+        if not args.layout.is_file():
+            parser.error("--layout must name a GSP scene JSON file")
     args.assets_dir = args.assets_dir.resolve()
     if not args.assets_dir.is_dir():
         parser.error("--assets-dir must be a directory")

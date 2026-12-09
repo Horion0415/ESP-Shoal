@@ -249,7 +249,7 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
     float v_light = 1.09f - 0.25f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
-    // Vivid foreground-to-deep 3D optical focus & aerial-perspective separation (far markings >=50% span)!
+    // Attenuate markings and mix in water color with distance.
     float front_light = fish ? (1.f - d) * (1.f - light->night_factor / 255.f) : 0.f;
     v_light *= 1.f + 0.18f * front_light - 0.06f * d * d;
     float min_veil = optics->is_marine ? 0.105f : (optics->fog_strength > 165 ? 0.145f : 0.095f);

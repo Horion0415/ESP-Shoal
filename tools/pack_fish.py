@@ -102,8 +102,7 @@ def axial_pose(tex, width, height, col, rear, phase, tile):
         "RGBa", (tw * 2, th * 2), rgba.round().astype(np.uint8).tobytes()
     )
     out = img.resize(tile, Image.Resampling.LANCZOS).convert("RGBA")
-    # Apply subtle matching overhead 3D ovoid volume shading to axial turning views so
-    # lighting direction stays 100% consistent when a fish turns from side to front/rear!
+    # Estimate the turning view's surface normals from its visible silhouette.
     arr = np.asarray(out, dtype=np.float32)
     a_mask = arr[:, :, 3]
     vis = a_mask > 16
@@ -119,7 +118,6 @@ def axial_pose(tex, width, height, col, rear, phase, tile):
         ny = np.clip((yy_o - cy) / ry, -1.0, 1.0)
         nx = np.clip((xx_o - cx) / rx, -1.0, 1.0)
         nz = np.sqrt(np.maximum(0.05, 1.0 - np.minimum(0.95, 0.72 * nx * nx + 0.72 * ny * ny)))
-        # Match flank_pose overhead-front key light + crisp dorsal Fresnel rim + gentle sand bounce
         diffuse = np.clip(-ny * 0.68 + nz * 0.73, 0.0, 1.0)
         rim = ((1.0 - nz) ** 2.0) * np.clip(-ny + 0.18, 0.0, 1.0)
         bounce = np.clip(ny, 0.0, 1.0) * 0.08
@@ -184,14 +182,13 @@ def flank_pose(tex, sections, tile, wave_amp, yaw, phase):
         z = wave + side * thickness
         px = x * cs - z * sn
         depth = x * sn + z * cs
-        # Orient a normal from both slopes so gill covers & flanks turn sculpturally through overhead light.
+        # Rotate each flank normal into the light's coordinate system.
         sy, sx = np.gradient(z, 0.5, x, axis=(0, 1))
         norm = np.sqrt(1 + sx * sx + sy * sy)
         nx, ny, nz = -side * sx / norm, -side * sy / norm, side / norm
         lx, lz = nx * cs - nz * sn, nx * sn + nz * cs
         diffuse = np.clip(lx * 0.16 - ny * 0.74 + lz * 0.66, 0, 1)
         sheen = np.clip(lx * 0.08 - ny * 0.48 + lz * 0.87, 0, 1) ** 5
-        # Sculptural overhead dorsal Fresnel rim + warm sand-bounce belly fill + translucent fin glow!
         rim = ((1.0 - np.abs(lz)) ** 2.2) * np.clip(-ny + 0.15, 0, 1)
         bounce = np.clip(ny, 0, 1) * 0.09
         body = np.clip(thickness / 2.8, 0, 1) * np.clip((tex[:, :, 3] - 95) / 150, 0, 1)
