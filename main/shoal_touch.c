@@ -47,7 +47,7 @@ esp_err_t shoal_touch_init(esp_lcd_touch_handle_t *out)
 #endif
         const esp_lcd_touch_config_t controller = {
 #if CONFIG_SHOAL_P4_KDP
-            // GSP maps native panel coordinates to the rotated canvas.
+            // The aquarium maps native panel coordinates into its landscape world.
             .x_max = 799, .y_max = 1279,
             .rst_gpio_num = 20, .int_gpio_num = 21, .levels.reset = 1,
             .driver_data = &gt911,

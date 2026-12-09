@@ -48,6 +48,9 @@ extern const uint8_t _binary_shoal_fish_start[], _binary_shoal_fish_end[];
 #endif
 
 static Shoal world;
+#if CONFIG_SHOAL_P4_KDP
+static uint16_t *landscape;
+#endif
 static ShoalPack sd_pack;
 static bool using_sd_pack;
 static ShoalAssets fallback_assets;
@@ -66,7 +69,7 @@ static SceneStats published;
 static uint32_t draw_us, tick_us, draw_calls, drawn_pixels;
 static int target_fps = CONFIG_SHOAL_TARGET_FPS;
 static void *animation_timer;
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
 static ShoalDamage damage;
 #endif
 
@@ -192,7 +195,7 @@ static void use_fallback(void)
     build_procedural_fallback();
 #endif
     shoal_init(&world, 0x53484f41u, &shoal_default_config);
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
     damage.initialized = false;
 #endif
 }
@@ -240,7 +243,7 @@ static bool try_open_sd_pack(void)
             ESP_LOGW(TAG, "Cannot load the saved habitat or stock");
             goto fallback;
         }
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
         damage.initialized = false;
 #endif
         ESP_LOGI(TAG, "SD_PACK_READY v2=%d habitats=%d species=%d stocks=%d free_psram=%u",
@@ -272,7 +275,7 @@ static void sync_sd_for_world(void)
             use_fallback();
         }
     }
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
     damage.initialized = false;
 #endif
     assets_suspended = false;
@@ -495,7 +498,7 @@ static void process_line(const char *line)
         world.light_mode = (ShoalLightMode)mode;
         if (using_sd_pack)
             shoal_pack_update_lighting(&sd_pack, &world, 0);
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
         damage.initialized = false;
 #endif
         ESP_LOGI(TAG, "light_mode=%d", (int)world.light_mode);
@@ -511,7 +514,7 @@ static void process_line(const char *line)
     }
     if (!strncmp(line, "hud ", 4)) {
         world.hud_hidden = atoi(line + 4) == 0;
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
         damage.initialized = false;
 #endif
         return;
@@ -677,7 +680,7 @@ static void draw(const esp_gsp_canvas_surface_t *surface, void *ctx)
     int64_t start = esp_timer_get_time();
 #if CONFIG_SHOAL_P4_KDP
     ShoalRect tile = {surface->x, surface->y, surface->width, surface->height};
-    shoal_wide_draw(&world, active_assets(), surface->pixels, (int)(surface->stride_bytes / 2), tile);
+    shoal_wide_draw(landscape, surface->pixels, (int)(surface->stride_bytes / 2), tile);
 #else
     shoal_render(&world, active_assets(), surface->pixels, (int)(surface->stride_bytes / 2),
                  surface->x, surface->y, surface->width, surface->height);
@@ -712,7 +715,7 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         fraction -= 1000000;
     }
     if (using_sd_pack && shoal_pack_update_lighting(&sd_pack, &world, 25)) {
-#if !CONFIG_SHOAL_PRESENT_FULL
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
         damage.initialized = false;
 #endif
     }
@@ -731,6 +734,17 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         ESP_LOGI(TAG, "visitor scene=%d active=%d", world.scene, shark);
         shark_visible = shark;
     }
+#if !CONFIG_SHOAL_PRESENT_FULL || CONFIG_SHOAL_P4_KDP
+    ShoalRect changed[SHOAL_DAMAGE_MAX];
+    unsigned count = shoal_damage_update(&damage, &world, active_assets(), changed);
+#if CONFIG_SHOAL_P4_KDP
+    for (unsigned i = 0; i < count; ++i) {
+        ShoalRect r = changed[i];
+        shoal_render(&world, active_assets(), landscape + r.y * SHOAL_WIDTH + r.x,
+                     SHOAL_WIDTH, r.x, r.y, r.w, r.h);
+    }
+#endif
+#endif
     uint32_t duration = (uint32_t)(esp_timer_get_time() - start);
     portENTER_CRITICAL(&stats_lock);
     tick_us += duration;
@@ -742,8 +756,6 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
 #if CONFIG_SHOAL_PRESENT_FULL
     ESP_ERROR_CHECK(esp_gsp_canvas_invalidate(ui, GSP_AQUARIUM_BIND_HABITAT));
 #else
-    ShoalRect changed[SHOAL_DAMAGE_MAX];
-    unsigned count = shoal_damage_update(&damage, &world, active_assets(), changed);
     for (unsigned i = 0; i < count; i++) {
         ShoalRect r = changed[i];
 #if CONFIG_SHOAL_P4_KDP
@@ -836,7 +848,14 @@ void app_main(void)
         .stock_count = SHOAL_STOCKS,
     };
 #endif
+#if CONFIG_SHOAL_P4_KDP
+    landscape = board_alloc(SHOAL_WIDTH * SHOAL_HEIGHT * sizeof(*landscape), true);
+    ESP_ERROR_CHECK(landscape ? ESP_OK : ESP_ERR_NO_MEM);
+#endif
     try_open_sd_pack();
+#if CONFIG_SHOAL_P4_KDP
+    shoal_render(&world, active_assets(), landscape, SHOAL_WIDTH, 0, 0, SHOAL_WIDTH, SHOAL_HEIGHT);
+#endif
 
     esp_gsp_handle_t ui;
     esp_gsp_config_t app = gsp_bundle_config();

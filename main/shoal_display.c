@@ -32,7 +32,7 @@ enum { WIDTH = 1024, HEIGHT = 600 };
 #if CONFIG_SHOAL_PRESENT_PARTIAL
 enum { PANEL_FBS = 3 };
 #if CONFIG_SHOAL_P4_KDP
-// Leave internal DMA memory for eMMC while rendering the 1280-pixel strips.
+// Leave internal DMA memory for eMMC while rendering the panel strips.
 enum { DRAW_LINES = 32 };
 #else
 enum { DRAW_LINES = 48 };
@@ -206,9 +206,6 @@ esp_err_t shoal_display_init(esp_gsp_esp_lcd_config_t *out)
     out->display = (esp_display_present_target_config_t){
         .hw = {
             .panel = panel,
-#if CONFIG_SHOAL_P4_KDP
-            .rotation = ESP_DISPLAY_PRESENT_ROTATE_90,
-#endif
 #if CONFIG_IDF_TARGET_ESP32P4
             .panel_type = ESP_DISPLAY_PRESENT_PANEL_MIPI_DSI,
 #else

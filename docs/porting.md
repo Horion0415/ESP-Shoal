@@ -16,7 +16,7 @@ For S31, use `idf.py --preview set-target esp32s31` and `idf.py --preview build 
 
 ### P4 KDP landscape (JD9365)
 
-Place the 800 × 1280 panel on its side. The presenter rotates 90°. The complete aquarium fits the 1280 × 800 display at 1.25× scale, with 25-pixel margins above and below. Touch and dirty regions use the same transform.
+Place the 800 × 1280 panel on its side. The aquarium fits the 1280 × 800 display at 1.25× scale, with 25-pixel margins above and below. The port retains the landscape world in PSRAM and rotates changed regions into native panel coordinates. Touch uses the inverse mapping.
 
 Start with a fresh KDP configuration. Replace `PORT` with the board's serial port. After flashing, close any serial monitor and install the full pack on the onboard eMMC. The KDP profile uses 4-bit SDR at 20 MHz.
 
@@ -30,7 +30,7 @@ To use a microSD card instead, disable **ESP-Shoal → Use onboard eMMC for the 
 
 ## Adapt another board
 
-1. Implement panel setup in [shoal_display.c](../main/shoal_display.c). Pass the panel and buffer configuration to the GSP presenter. Supply native touch coordinates in [shoal_touch.c](../main/shoal_touch.c). The presenter applies panel rotation before the application maps input to the aquarium.
+1. Implement panel setup in [shoal_display.c](../main/shoal_display.c). Pass the panel and buffer configuration to the GSP presenter. Supply native touch coordinates in [shoal_touch.c](../main/shoal_touch.c). Map native input to the aquarium using the same orientation as the display.
 2. Mount storage in [shoal_sdcard.c](../main/shoal_sdcard.c). The [application](../main/app_main.c) opens the pack and selects which assets to cache in PSRAM.
 3. For a new chip, extend [SUPPORTED_TARGETS](../CMakeLists.txt), select the drivers in the [component manifest](../main/idf_component.yml) and [build file](../main/CMakeLists.txt), and supply the target’s SDK defaults.
 

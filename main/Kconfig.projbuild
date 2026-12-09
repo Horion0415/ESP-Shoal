@@ -45,6 +45,7 @@ menu "ESP-Shoal"
         default 30
     choice SHOAL_PRESENT_MODE
         prompt "GSP panel presentation"
+        default SHOAL_PRESENT_DIRECT if SHOAL_P4_KDP
         default SHOAL_PRESENT_PARTIAL
         help
             Partition mode uses internal draw buffers and transfers strips to
@@ -54,7 +55,6 @@ menu "ESP-Shoal"
             bool "Triple-buffered partition rendering"
         config SHOAL_PRESENT_DIRECT
             bool "Double-buffered dirty-area rendering"
-            depends on !SHOAL_P4_KDP
         config SHOAL_PRESENT_FULL
             bool "Double-buffered full-screen rendering"
     endchoice

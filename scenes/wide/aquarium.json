@@ -1,7 +1,7 @@
 {
   "screen": "aquarium",
-  "w": 1280,
-  "h": 800,
+  "w": 800,
+  "h": 1280,
   "screen_bg": "#101919",
   "objects": [
     {
@@ -9,10 +9,10 @@
       "parent": -1,
       "name": "habitat",
       "bind": "habitat",
-      "x": 0,
-      "y": 25,
-      "w": 1280,
-      "h": 750,
+      "x": 25,
+      "y": 0,
+      "w": 750,
+      "h": 1280,
       "image": "../water.png",
       "codec": "lossless",
       "canvas": "draw"
