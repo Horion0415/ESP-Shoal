@@ -201,9 +201,54 @@ static inline int top_meniscus_h(int scene)
     return (scene == 1 || scene == 3) ? 44 : 40;
 }
 
-// Unified synchronized SHAN cinemagraph temporal clock (15 Hz smooth cross-fade across ALL patches in unison!)
-// Eliminates both 8 FPS choppiness AND left/right out-of-phase tearing!
-static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned frame_count,
+// Nearby patches share a phase so their edges animate together.
+enum { SHAN_PHASE_TICKS = 10 };
+
+static inline bool patches_touch(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh)
+{
+    return ax <= bx + bw + 4 && bx <= ax + aw + 4 && ay <= by + bh + 4 && by <= ay + ah + 4;
+}
+
+static unsigned shan_phase_offset(unsigned idx, unsigned count,
+                                  const int16_t xs[SHOAL_MAX_ANIM_PATCHES],
+                                  const int16_t ys[SHOAL_MAX_ANIM_PATCHES],
+                                  const int16_t ws[SHOAL_MAX_ANIM_PATCHES],
+                                  const int16_t hs[SHOAL_MAX_ANIM_PATCHES])
+{
+    if (idx == 0 || count <= 1)
+        return 0u;
+    unsigned groups[SHOAL_MAX_ANIM_PATCHES];
+    unsigned next_group = 1u;
+    for (unsigned i = 0; i < count; ++i)
+        groups[i] = (i == 0) ? 0u : 255u;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (unsigned i = 0; i < count; ++i) {
+            if (groups[i] == 255u) continue;
+            for (unsigned j = 0; j < count; ++j) {
+                if (groups[j] == 255u && patches_touch(xs[i], ys[i], ws[i], hs[i], xs[j], ys[j], ws[j], hs[j])) {
+                    groups[j] = groups[i];
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) {
+            for (unsigned i = 1; i < count; ++i) {
+                if (groups[i] == 255u) {
+                    groups[i] = next_group++;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (next_group <= 1u)
+        return 0u;
+    return (groups[idx] * SHAN_PHASE_TICKS) / next_group;
+}
+
+static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned frame_count, unsigned phase_off,
                                    unsigned *out_f0, unsigned *out_f1, unsigned *out_alpha)
 {
     if (frame_count <= 1) {
@@ -211,15 +256,56 @@ static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned fram
         *out_alpha = 0;
         return;
     }
-    // Quantize to 10 Hz smooth synchronized temporal cross-fade (1 step every 6 ticks @ 60Hz -> silky & high-FPS!)
-    unsigned qtick = (tick / 6u) * 6u;
-    // Fixed-point Q4 frame phase: (qtick * fps_hz * 16) / 60
-    unsigned pos_q4 = (qtick * fps_hz * 4u) / 15u;
-    unsigned f0 = (pos_q4 >> 4) % frame_count;
+    // Quantize the 60 Hz clock, then select a keyframe or its midpoint.
+    unsigned qtick = ((tick + phase_off) / SHAN_PHASE_TICKS) * SHAN_PHASE_TICKS;
+    unsigned pos_q1 = (qtick * fps_hz) / 30u;
+    unsigned f0 = (pos_q1 >> 1) % frame_count;
     unsigned f1 = (f0 + 1u) % frame_count;
     *out_f0 = f0;
     *out_f1 = f1;
-    *out_alpha = pos_q4 & 15u; // 0..15 smooth cross-fade weight!
+    *out_alpha = (pos_q1 & 1u) ? 8u : 0u;
+}
+
+void shoal_water_anim_clip_plate_rows(const ShoalBackdrop *bg, int x, int w, int *y0, int *y1)
+{
+    if (!bg || !bg->anim.blob || bg->anim.patch_count == 0 || *y0 >= *y1)
+        return;
+    int r = x + w;
+    for (unsigned i = 0; i < bg->anim.patch_count; ++i) {
+        const ShoalAnimPatch *pm = &bg->anim.patches[i];
+        if (x >= pm->x && r <= pm->x + pm->w) {
+            int py0 = pm->y, py1 = pm->y + pm->h;
+            if (py0 <= *y0 && py1 > *y0)
+                *y0 = py1 < *y1 ? py1 : *y1;
+            if (py0 < *y1 && py1 >= *y1)
+                *y1 = py0 > *y0 ? py0 : *y0;
+            if (*y0 >= *y1)
+                return;
+        }
+    }
+}
+
+// Reuse graded colors and midpoint lanes across clipped draws.
+typedef struct {
+    const uint8_t *palette;
+    bool lanes_ready;
+    int rg, gg, bg, nf;
+    uint16_t pal[256];
+    uint32_t lanes[256];
+} ShanLutCache;
+static ShanLutCache s_shan_lut;
+
+void shoal_water_invalidate(void)
+{
+    s_shan_lut.palette = NULL;
+}
+
+static inline void store_palette_quad(uint16_t *dst, const uint16_t *pal, uint32_t indices)
+{
+    uint32_t out01 = (uint32_t)pal[indices & 255u] | ((uint32_t)pal[(indices >> 8) & 255u] << 16);
+    uint32_t out23 = (uint32_t)pal[(indices >> 16) & 255u] | ((uint32_t)pal[indices >> 24] << 16);
+    memcpy(dst, &out01, sizeof(out01));
+    memcpy(dst + 2, &out23, sizeof(out23));
 }
 
 static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch *patch,
@@ -231,54 +317,92 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
     if (x0 >= x1 || y0 >= y1)
         return;
 
-    uint16_t lit_pal[256];
-    const uint16_t *pal;
-    if ((uintptr_t)patch->palette & 1u) {
-        memcpy(lit_pal, patch->palette, sizeof(lit_pal));
-        pal = lit_pal;
-    } else {
-        pal = (const uint16_t *)patch->palette;
-    }
-    if (light && (light->r_gain != 128 || light->g_gain != 128 ||
-                  light->b_gain != 128 || light->night_factor != 0)) {
-        int rg = light->r_gain, gg = light->g_gain, bg = light->b_gain;
-        int nb = light->night_factor >> 5;
-        for (int i = 0; i < 256; ++i) {
-            uint16_t px = pal[i];
-            int r = (((px >> 11) & 31) * rg + 64) >> 7;
-            int g = (((px >> 5) & 63) * gg + 64) >> 7;
-            int b = ((px & 31) * bg + 64) >> 7;
-            int bi = px & 31;
-            b += (bi < 16 ? (nb * bi) / 16 : nb) >> 2;
-            if (r > 31) r = 31;
-            if (g > 63) g = 63;
-            if (b > 31) b = 31;
-            lit_pal[i] = (uint16_t)((r << 11) | (g << 5) | b);
+    int rg = light ? light->r_gain : 128;
+    int gg = light ? light->g_gain : 128;
+    int bg = light ? light->b_gain : 128;
+    int nf = light ? light->night_factor : 0;
+
+    if (s_shan_lut.palette != patch->palette || s_shan_lut.rg != rg || s_shan_lut.gg != gg ||
+        s_shan_lut.bg != bg || s_shan_lut.nf != nf) {
+        memcpy(s_shan_lut.pal, patch->palette, sizeof(s_shan_lut.pal));
+        if (rg != 128 || gg != 128 || bg != 128 || nf != 0) {
+            int nb = nf >> 5;
+            for (int i = 0; i < 256; ++i) {
+                uint16_t px = s_shan_lut.pal[i];
+                int r = (((px >> 11) & 31) * rg + 64) >> 7;
+                int g = (((px >> 5) & 63) * gg + 64) >> 7;
+                int b = ((px & 31) * bg + 64) >> 7;
+                int bi = px & 31;
+                b += (bi < 16 ? (nb * bi) / 16 : nb) >> 2;
+                if (r > 31) r = 31;
+                if (g > 63) g = 63;
+                if (b > 31) b = 31;
+                s_shan_lut.pal[i] = (uint16_t)((r << 11) | (g << 5) | b);
+            }
         }
-        pal = lit_pal;
+        s_shan_lut.palette = patch->palette;
+        s_shan_lut.rg = rg; s_shan_lut.gg = gg; s_shan_lut.bg = bg; s_shan_lut.nf = nf;
+        s_shan_lut.lanes_ready = false;
     }
 
+    const uint16_t *pal = s_shan_lut.pal;
     size_t frame_stride = (size_t)patch->w * (size_t)patch->h;
     const uint8_t *base0 = patch->frames + (size_t)f0 * frame_stride;
     const uint8_t *base1 = patch->frames + (size_t)f1 * frame_stride;
     int sx0 = x0 - patch->x;
     int len = x1 - x0;
-    if (alpha == 0 || f0 == f1) {
+
+    if (f0 == f1 || !alpha) {
         for (int y = y0; y < y1; ++y) {
             const uint8_t *s0 = base0 + (size_t)(y - patch->y) * (size_t)patch->w + sx0;
             uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
-            for (int k = 0; k < len; ++k)
-                dst[k] = pal[s0[k]];
+            int k = 0;
+            for (; k + 3 < len; k += 4) {
+                uint32_t idx4;
+                memcpy(&idx4, s0 + k, 4);
+                store_palette_quad(dst + k, pal, idx4);
+            }
+            for (; k < len; ++k) dst[k] = pal[s0[k]];
         }
     } else {
+        // Separate RGB565 channels before averaging to avoid cross-channel carry.
+        if (!s_shan_lut.lanes_ready) {
+            for (int i = 0; i < 256; ++i)
+                s_shan_lut.lanes[i] = ((uint32_t)pal[i] | ((uint32_t)pal[i] << 16)) & 0x07e0f81fu;
+            s_shan_lut.lanes_ready = true;
+        }
+        const uint32_t *p32 = s_shan_lut.lanes;
         for (int y = y0; y < y1; ++y) {
             size_t row_off = (size_t)(y - patch->y) * (size_t)patch->w + (size_t)sx0;
             const uint8_t *s0 = base0 + row_off;
             const uint8_t *s1 = base1 + row_off;
             uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
-            for (int k = 0; k < len; ++k) {
+            int k = 0;
+            for (; k + 3 < len; k += 4) {
+                uint32_t v0, v1;
+                memcpy(&v0, s0 + k, 4);
+                memcpy(&v1, s1 + k, 4);
+                if (v0 == v1) {
+                    store_palette_quad(dst + k, pal, v0);
+                } else {
+                    uint32_t r0 = ((p32[v0 & 255u] + p32[v1 & 255u]) >> 1) & 0x07e0f81fu;
+                    uint32_t r1 = ((p32[(v0 >> 8) & 255u] + p32[(v1 >> 8) & 255u]) >> 1) & 0x07e0f81fu;
+                    uint32_t r2 = ((p32[(v0 >> 16) & 255u] + p32[(v1 >> 16) & 255u]) >> 1) & 0x07e0f81fu;
+                    uint32_t r3 = ((p32[v0 >> 24] + p32[v1 >> 24]) >> 1) & 0x07e0f81fu;
+                    uint32_t out01 = (uint32_t)(uint16_t)(r0 | (r0 >> 16)) | ((uint32_t)(uint16_t)(r1 | (r1 >> 16)) << 16);
+                    uint32_t out23 = (uint32_t)(uint16_t)(r2 | (r2 >> 16)) | ((uint32_t)(uint16_t)(r3 | (r3 >> 16)) << 16);
+                    memcpy(dst + k, &out01, 4);
+                    memcpy(dst + k + 2, &out23, 4);
+                }
+            }
+            for (; k < len; ++k) {
                 uint8_t i0 = s0[k], i1 = s1[k];
-                dst[k] = (i0 == i1) ? pal[i0] : shoal_blend565(pal[i1], pal[i0], alpha);
+                if (i0 == i1) {
+                    dst[k] = pal[i0];
+                } else {
+                    uint32_t res = ((p32[i0] + p32[i1]) >> 1) & 0x07e0f81fu;
+                    dst[k] = (uint16_t)(res | (res >> 16));
+                }
             }
         }
     }
@@ -287,14 +411,20 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
 void shoal_water_footprints(const Shoal *s, ShoalFootprint out[SHOAL_WATER_PATCHES])
 {
     unsigned tick = water_tick(s);
-    // Real-video SHAN cinemagraph patches: ALL patches move in ONE unified synchronized phase at silky 15 Hz!
     if (s->scene >= 0 && s->scene < SHOAL_MAX_SCENES && s->anim_meta[s->scene].patch_count > 0) {
         const ShoalAnimMeta *am = &s->anim_meta[s->scene];
+        int16_t xs[SHOAL_MAX_ANIM_PATCHES], ys[SHOAL_MAX_ANIM_PATCHES];
+        int16_t ws[SHOAL_MAX_ANIM_PATCHES], hs[SHOAL_MAX_ANIM_PATCHES];
+        for (unsigned i = 0; i < am->patch_count; ++i) {
+            xs[i] = am->patches[i].x; ys[i] = am->patches[i].y;
+            ws[i] = am->patches[i].w; hs[i] = am->patches[i].h;
+        }
         for (unsigned i = 0; i < SHOAL_WATER_PATCHES; ++i) {
             if (i < am->patch_count) {
                 const ShoalAnimPatchMeta *pm = &am->patches[i];
                 unsigned f0, f1, alpha;
-                shan_eval_phase(tick, am->fps_hz, pm->frame_count, &f0, &f1, &alpha);
+                unsigned poff = shan_phase_offset(i, am->patch_count, xs, ys, ws, hs);
+                shan_eval_phase(tick, am->fps_hz, pm->frame_count, poff, &f0, &f1, &alpha);
                 out[i] = (ShoalFootprint){pm->x, pm->y, pm->w, pm->h,
                                           (f0 << 4) | alpha | ((unsigned)s->scene << 16) | (i << 24)};
             } else {
@@ -645,10 +775,17 @@ void shoal_water_draw(const Shoal *s, const ShoalBackdrop *bg, uint16_t *out,
     int caustic_str = ((int)opt->caustic_power * (int)light.caustic_scale) >> 8;
 
     if (bg->anim.blob && bg->anim.patch_count > 0) {
+        int16_t xs[SHOAL_MAX_ANIM_PATCHES], ys[SHOAL_MAX_ANIM_PATCHES];
+        int16_t ws[SHOAL_MAX_ANIM_PATCHES], hs[SHOAL_MAX_ANIM_PATCHES];
+        for (unsigned i = 0; i < bg->anim.patch_count; ++i) {
+            xs[i] = bg->anim.patches[i].x; ys[i] = bg->anim.patches[i].y;
+            ws[i] = bg->anim.patches[i].w; hs[i] = bg->anim.patches[i].h;
+        }
         for (unsigned i = 0; i < bg->anim.patch_count; ++i) {
             const ShoalAnimPatch *pm = &bg->anim.patches[i];
             unsigned f0, f1, alpha;
-            shan_eval_phase(tick, bg->anim.fps_hz, pm->frame_count, &f0, &f1, &alpha);
+            unsigned poff = shan_phase_offset(i, bg->anim.patch_count, xs, ys, ws, hs);
+            shan_eval_phase(tick, bg->anim.fps_hz, pm->frame_count, poff, &f0, &f1, &alpha);
             draw_shan_patch(&clip, pm, f0, f1, alpha, &light);
         }
         return;
