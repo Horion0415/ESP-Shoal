@@ -4,23 +4,23 @@ Studio and the firmware use the same [simulation and renderer](../components/sho
 
 ## Build a reference port
 
-Activate ESP-IDF 6.1 and install the GSP tools with `python -m pip install esp-gsp-tools==0.1.2`. Use the commands for your target.
+From the repository root, activate ESP-IDF 6.1 and run `python -m pip install esp-gsp-tools==0.1.2` in its Python environment. Choose your target and replace `PORT` with its serial port.
 
 **ESP32-P4**
 
 ```sh
 idf.py set-target esp32p4
-idf.py build flash monitor
+idf.py -p PORT flash
 ```
 
 **ESP32-S31**
 
 ```sh
 idf.py --preview set-target esp32s31
-idf.py --preview build flash monitor
+idf.py --preview -p PORT flash
 ```
 
-Prepare the [aquarium pack](../assets/README.md) for the full collection. The [embedded configuration](../sdkconfig.flash) uses a smaller freshwater collection.
+Load the [aquarium pack](../README.md#load-fish-and-habitats) for the full collection. To embed the smaller freshwater collection, add `-DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.flash"` to the `set-target` command before the action name.
 
 ## Adapt another board
 

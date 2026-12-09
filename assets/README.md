@@ -1,6 +1,6 @@
 # Aquarium assets
 
-Studio opens [pack/](pack/) directly. For microSD, copy its contents to `/shoal/` on a FAT32 card so the index is at `/shoal/pack.bin`.
+Studio opens [pack/](pack/) directly. To use it on a board, follow the [card setup](../README.md#load-fish-and-habitats).
 
 ## Customize
 
