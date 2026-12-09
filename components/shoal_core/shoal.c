@@ -675,16 +675,24 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
                 f->goal_z = copysignf(42.f + fabsf((float)landmarks[sc][lm][2]), f->z);
                 f->state = SHOAL_FISH_GRAZE;
             } else if (centerpiece && !sp->schooling) {
-                // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully with occasional hover-inspect pauses
-                if (s->diorama_3d && s->scene == 0 && random_unit(s) < 0.35f) {
-                    // Thread right through the mossy driftwood arch window!
+                float route = random_unit(s);
+                if (s->diorama_3d && s->scene == 0 && route < 0.35f) {
+                    // Cross the driftwood arch from the current side.
                     f->goal_x = 555.f + (random_unit(s) - 0.5f) * 85.f;
                     f->goal_y = 305.f + (random_unit(s) - 0.5f) * 55.f;
                     f->goal_z = f->z < 0.f ? (48.f + random_unit(s) * 45.f) : (-68.f + random_unit(s) * 35.f);
-                } else {
-                    f->goal_x = patrol_x(f, forward_x, 120.f + random_unit(s) * 245.f, 205.f);
+                } else if (route < 0.36f) {
+                    f->goal_x = limit(f->x + (random_unit(s) - 0.5f) * 240.f, 185.f, 839.f);
                     f->goal_y = preferred_y_for_species(s, f->species);
-                    f->goal_z = -75.f + random_unit(s) * 155.f;
+                    f->goal_z = 98.f + random_unit(s) * 40.f;
+                } else if (route < 0.70f) {
+                    f->goal_x = patrol_x(f, forward_x, 95.f + random_unit(s) * 190.f, 195.f);
+                    f->goal_y = preferred_y_for_species(s, f->species);
+                    f->goal_z = -140.f + random_unit(s) * 65.f;
+                } else {
+                    f->goal_x = patrol_x(f, forward_x, 115.f + random_unit(s) * 225.f, 200.f);
+                    f->goal_y = preferred_y_for_species(s, f->species);
+                    f->goal_z = -128.f + random_unit(s) * 260.f;
                 }
                 f->state = SHOAL_FISH_CRUISE;
             } else {
@@ -787,7 +795,7 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     bool courting = nursery->stage == SHOAL_NEST_COURT &&
                     (nursery->parent[0] == i || nursery->parent[1] == i);
 
-    // Organic Boids: separation from all fish + strong alignment/cohesion with same species
+    // All fish separate. Schooling species also align with their own group.
     if (!courting) {
         for (unsigned j = 0; j < s->count; ++j) {
             if (j == i)
@@ -796,19 +804,18 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
             bool same_species = n->species == f->species;
             float ax = f->x - n->x, ay = f->y - n->y, az = f->z - n->z;
             float d2 = ax * ax + ay * ay + az * az;
-            float sep_r = same_species ? 72.f : 86.f;
+            float sep_r = same_species ? 58.f : 74.f;
             if (d2 < 24.f * 24.f)
                 f->holding = false;
             if (d2 < sep_r * sep_r) {
                 float force = (1.f - d2 / (sep_r * sep_r)) / fmaxf(3.f, sqrtf(d2));
-                dx += 1.65f * ax * force;
-                dy += 1.70f * ay * force;
-                dz += 1.40f * az * force;
-            } else if (sp->schooling && !bottom && same_species && d2 < 175.f * 175.f && !feeding) {
-                // Strong same-species alignment & gentle cohesion creates natural synchronized ribbons
-                dx += .16f * cosf(n->heading) - .0014f * ax;
-                dy -= .0012f * ay;
-                dz += .16f * sinf(n->heading) - .0014f * az;
+                dx += 1.30f * ax * force;
+                dy += 1.35f * ay * force;
+                dz += 1.25f * az * force;
+            } else if (sp->schooling && !bottom && same_species && d2 < 190.f * 190.f && !feeding) {
+                dx += .36f * cosf(n->heading) - .0016f * ax;
+                dy -= .0014f * ay;
+                dz += .36f * sinf(n->heading) - .0016f * az;
             }
         }
     }
@@ -917,31 +924,29 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
         speed += 100 * force;
     }
 
-    float wall_l = s->diorama_3d ? 105.f : 80.f;
-    float wall_r = s->diorama_3d ? 919.f : 945.f;
-    dx += limit((wall_l - f->x) / 48, 0, 2) - limit((f->x - wall_r) / 48, 0, 2);
-    dz += limit((-100 - f->z) / 32, 0, 2) - limit((f->z - 100) / 32, 0, 2);
+    float wall_l = s->diorama_3d ? 115.f : 92.f;
+    float wall_r = s->diorama_3d ? 909.f : 932.f;
+    dx += limit((wall_l - f->x) / 95.f, 0, 1.8f) - limit((f->x - wall_r) / 95.f, 0, 1.8f);
+    dz += limit((-142.f - f->z) / 42.f, 0, 1.8f) - limit((f->z - 138.f) / 42.f, 0, 1.8f);
 
     float turn = 0.f;
     if (!f->holding && dx * dx + dz * dz > .025f)
         turn = angle_error(atan2f(dz, dx), f->heading);
-    float yaw_speed = bottom ? 1.15f : (s->scare_age < 1.2f ? 3.2f : (centerpiece ? 1.55f : 2.1f));
-    float target_yaw = limit(turn * 3.f, -yaw_speed, yaw_speed);
-    f->turn_rate += (target_yaw - f->turn_rate) * fminf(1.f, 6.f * dt);
+    float yaw_speed = bottom ? 1.05f : (s->scare_age < 1.2f ? 3.0f : (centerpiece ? 1.15f : 1.65f));
+    float target_yaw = limit(turn * 2.4f, -yaw_speed, yaw_speed);
+    f->turn_rate += (target_yaw - f->turn_rate) * fminf(1.f, 4.2f * dt);
     f->heading += f->turn_rate * dt;
     if (f->heading > PI_F)
         f->heading -= TAU_F;
     if (f->heading < -PI_F)
         f->heading += TAU_F;
 
-    // Continuous organic spine curvature (C-bend during turns, damped smoothly)
-    float target_bend = limit(f->turn_rate * 0.42f * sp->body_flex, -1.0f, 1.0f);
-    f->bend += (target_bend - f->bend) * fminf(1.f, 7.5f * dt);
+    float target_bend = limit(f->turn_rate * 0.52f * sp->body_flex, -1.0f, 1.0f);
+    f->bend += (target_bend - f->bend) * fminf(1.f, 5.5f * dt);
 
-    // Smooth vertical lift and body pitch angle
-    f->lift += (limit(dy, -.75f, .75f) - f->lift) * fminf(1.f, dt * 2.4f);
-    float target_pitch = limit(f->lift * 0.52f, -0.45f, 0.45f);
-    f->pitch += (target_pitch - f->pitch) * fminf(1.f, dt * 4.0f);
+    f->lift += (limit(dy, -.68f, .68f) - f->lift) * fminf(1.f, dt * 2.1f);
+    float target_pitch = limit(f->lift * 0.48f, -0.42f, 0.42f);
+    f->pitch += (target_pitch - f->pitch) * fminf(1.f, dt * 3.2f);
 
     float vertical_pace = speed;
     if (f->holding)
@@ -949,29 +954,44 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     else if (!feeding && s->scare_age > 1.7f && s->fauna.shark_age < 0.f)
         speed *= .08f + .92f * approach;
     float prev_speed = f->speed;
-    speed *= 1.f - .28f * fminf(1.f, fabsf(turn));
-    f->speed += (speed - f->speed) * fminf(1.f, dt * 1.65f);
+    speed *= 1.f - .38f * fminf(1.f, fabsf(turn));
+    f->speed += (speed - f->speed) * fminf(1.f, dt * 1.85f);
 
-    // Body speed decays through a coast while the active tail stroke relaxes.
     if (feeding || s->scare_age < 1.2f) thrust = 1.f;
     float accel = fmaxf(0.f, (f->speed - prev_speed) / fmaxf(0.005f, dt));
-    float target_effort = limit(.25f + thrust * (.10f + f->speed * .015f + accel * .012f)
-                                + fabsf(f->turn_rate) * .25f, .25f, 2.f);
-    f->effort += (target_effort - f->effort) * fminf(1.f, dt * 4.5f);
+    float target_effort = limit(.22f + thrust * (.10f + f->speed * .015f + accel * .014f)
+                                + fabsf(f->turn_rate) * .32f, .22f, 2.f);
+    f->effort += (target_effort - f->effort) * fminf(1.f, dt * 4.2f);
 
-    f->phase = fmodf(f->phase + dt * thrust * (2.2f + f->speed * .16f + f->effort * 1.1f), TAU_F);
+    float flex_tempo = 0.72f + 0.36f * sp->body_flex;
+    f->phase = fmodf(f->phase + dt * thrust * flex_tempo * (1.55f + f->speed * .125f + f->effort * 1.15f), TAU_F);
+    // Couple forward thrust to the tail stroke.
+    float surge = 1.f + 0.07f * sinf(f->phase * 2.f) * fminf(1.f, f->effort);
+    float move_speed = f->speed * surge;
     float facing = cosf(f->heading);
-    float vx = facing * f->speed;
+    float vx = facing * move_speed;
 
     // Subtle ambient water current gently nudges midwater fish; keep strictly inside glass tank walls!
     float cur_push = bottom ? 0.f : s->life.current_speed * .14f;
     float min_x = s->diorama_3d ? 68.f : 42.f;
     float max_x = s->diorama_3d ? 956.f : 982.f;
     float min_y = s->diorama_3d ? 54.f : 38.f;
+    // Cruising couples lift to forward speed. Other behaviors can ascend in place.
+    float vy_pace = (f->state == SHOAL_FISH_CRUISE && !feeding)
+                        ? (move_speed * 0.88f + 5.f)
+                        : vertical_pace;
+    float hover_bob = (!bottom && f->speed < 26.f)
+                          ? sinf((float)t * 2.0f + f->temperament * 6.28f + (float)i) * (1.6f * (1.f - f->speed * (1.f / 26.f)))
+                          : 0.f;
     f->x = limit(f->x + (vx + cur_push) * dt, min_x, max_x);
-    f->y = limit(f->y + f->lift * vertical_pace * dt, min_y,
+    f->y = limit(f->y + (f->lift * vy_pace + hover_bob) * dt, min_y,
                  shoal_substrate_height(s->scene, f->x, f->z) - f->size * 8);
-    f->z = limit(f->z + sinf(f->heading) * f->speed * dt, -152, 152);
+    f->z = limit(f->z + sinf(f->heading) * move_speed * dt, -152, 152);
+    if (!bottom && f->y < 58.f && s->ripple_age > 3.2f && f->speed > 18.f) {
+        s->ripple_x = limit(f->x + facing * 18.f, 40.f, SHOAL_WIDTH - 40.f);
+        s->ripple_y = 32.f;
+        s->ripple_age = 0.25f;
+    }
 
     if (lured && !feeding) {
         f->resume_state = f->state;
@@ -1033,7 +1053,7 @@ void shoal_step(Shoal *s, float dt)
     if (s->time > s->next_school_goal) {
         s->school_x = s->school_x > 512 ? 160 + random_unit(s) * 200 : 660 + random_unit(s) * 205;
         s->school_y = 138 + random_unit(s) * 180;
-        s->school_z = (random_unit(s) - .5f) * 205;
+        s->school_z = (random_unit(s) - .5f) * 255.f;
         s->next_school_goal = s->time + 7 + random_unit(s) * 6;
     }
     for (int sp = 0; sp < s->species_count && sp < SHOAL_MAX_SPECIES; ++sp) {
@@ -1041,7 +1061,7 @@ void shoal_step(Shoal *s, float dt)
             s->group_x[sp] = s->group_x[sp] > 512.f ? 140.f + random_unit(s) * 250.f
                                                     : 610.f + random_unit(s) * 250.f;
             s->group_y[sp] = preferred_y_for_species(s, sp);
-            s->group_z[sp] = (random_unit(s) - .5f) * 200.f;
+            s->group_z[sp] = (random_unit(s) - .5f) * 255.f;
             s->group_next_goal[sp] = s->time + 6.0 + random_unit(s) * 7.0;
         }
     }
