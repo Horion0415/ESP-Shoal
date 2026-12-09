@@ -720,10 +720,26 @@ bool shoal_pack_sync_species(ShoalPack *pack, const Shoal *world)
     }
     bool ok = true;
     for (int i = 0; i < pack->species_count; ++i) {
-        if (needed[i] && !pack->assets.species[i].loaded)
-            ok &= load_v2_species(pack, i);
+        if (needed[i] && !load_v2_species(pack, i)) {
+            ok = false;
+            break;
+        }
     }
-    return ok;
+    if (ok || pack->cache_all)
+        return ok;
+
+    // Repeated stock changes can split free memory between large sprite atlases.
+    // Repack the active habitat and school once before giving up on the selection.
+    for (int i = 0; i < pack->species_count; ++i)
+        free_species_buffer(pack, i);
+    free_scene_buffers(pack, pack->active_scene);
+    pack->active_scene = -1;
+    if (!shoal_pack_select_scene(pack, world->scene))
+        return false;
+    for (int i = 0; i < pack->species_count; ++i)
+        if (needed[i] && !load_v2_species(pack, i))
+            return false;
+    return true;
 }
 
 bool shoal_pack_update_lighting(ShoalPack *pack, const Shoal *world, int rows_per_call)
