@@ -159,17 +159,12 @@ static float fish_default_size(const ShoalFish *f, int species)
     return (sp->base_scale > 0.f ? sp->base_scale : 0.78f) * (0.86f + 0.24f * f->temperament);
 }
 
-void shoal_set_scene(Shoal *s, int scene)
+static void enter_scene(Shoal *s, int scene)
 {
-    if (!s || s->scene_count <= 0)
-        return;
-    int target = ((scene % s->scene_count) + s->scene_count) % s->scene_count;
-    if (target == s->scene)
-        return;
     shoal_feeding_release(s);
     s->ripple_age = 10;
     shoal_ecology_leave(s);
-    s->scene = target;
+    s->scene = scene;
     shoal_ecology_enter(s);
     memset(s->bubbles, 0, sizeof(s->bubbles));
     // Auto-select compatible marine/freshwater stock when crossing biomes if available.
@@ -185,26 +180,19 @@ void shoal_set_scene(Shoal *s, int scene)
     }
 }
 
+void shoal_set_scene(Shoal *s, int scene)
+{
+    if (!s || s->scene_count <= 0)
+        return;
+    int target = ((scene % s->scene_count) + s->scene_count) % s->scene_count;
+    if (target != s->scene)
+        enter_scene(s, target);
+}
+
 void shoal_cycle_scene(Shoal *s)
 {
     int count = s->scene_count > 0 ? s->scene_count : SHOAL_SCENES;
-    int next = (s->scene + 1) % count;
-    shoal_feeding_release(s);
-    s->ripple_age = 10;
-    shoal_ecology_leave(s);
-    s->scene = next;
-    shoal_ecology_enter(s);
-    memset(s->bubbles, 0, sizeof(s->bubbles));
-    const ShoalWaterOptics *opt = shoal_optics_preset(s->scene);
-    const ShoalStock *cur_stock = shoal_stock_info(s->stock);
-    if (s->stock_count > SHOAL_STOCKS && (opt->is_marine != 0) != cur_stock->marine) {
-        for (int k = 0; k < s->stock_count; ++k) {
-            if (shoal_stock_info(k)->marine == (opt->is_marine != 0)) {
-                shoal_set_stock(s, k);
-                break;
-            }
-        }
-    }
+    enter_scene(s, (s->scene + 1) % count);
 }
 
 void shoal_set_stock(Shoal *s, int stock)
