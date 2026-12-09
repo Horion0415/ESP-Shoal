@@ -1,4 +1,4 @@
-set(srcs "app_main.c" "shoal_display.c" "shoal_touch.c" "shoal_sdcard.c")
+set(srcs "app_main.c" "shoal_layout.c" "shoal_display.c" "shoal_touch.c" "shoal_sdcard.c")
 if(CONFIG_SHOAL_ASSETS_FLASH)
     list(APPEND srcs "shoal_assets.S")
 endif()

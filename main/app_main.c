@@ -4,6 +4,7 @@
 #include "shoal_display.h"
 #define CANVAS_PIXELS (SHOAL_WIDTH * SHOAL_HEIGHT)
 #include "shoal_pack.h"
+#include "shoal_layout.h"
 #include "shoal_sdcard.h"
 #define GSP_BUNDLE_ENABLE_RAW_IDS
 #include "bundle_gsp.h"
@@ -60,7 +61,6 @@ typedef struct {
 static SceneStats published;
 static uint32_t draw_us, tick_us, draw_calls, drawn_pixels;
 static int target_fps = CONFIG_SHOAL_TARGET_FPS;
-static void *animation_timer;
 #if !CONFIG_SHOAL_PRESENT_FULL
 static ShoalDamage damage;
 #endif
@@ -91,7 +91,7 @@ static esp_err_t init_console_input(void)
     usb_serial_jtag_driver_config_t config = {.rx_buffer_size = 8192, .tx_buffer_size = 1024};
     return usb_serial_jtag_driver_install(&config);
 #else
-    return uart_driver_install(CONFIG_ESP_CONSOLE_UART_NUM, 8192, 0, 0, NULL, 0);
+    return uart_driver_install(CONFIG_ESP_CONSOLE_UART_NUM, 8192, 512, 0, NULL, 0);
 #endif
 }
 
@@ -112,6 +112,41 @@ static void console_write_str(const char *s)
 #else
     uart_write_bytes(CONFIG_ESP_CONSOLE_UART_NUM, s, len);
 #endif
+}
+
+// Pointer callbacks and console commands run on the GSP thread. Keep one contact's
+// edges until the console accepts them; motion samples can be coalesced.
+static struct {
+    bool enabled, active, pending_down, pending_up;
+    int down_x, down_y, up_x, up_y;
+    int64_t next_move_us;
+} touch_stream;
+
+static bool send_touch_sample(const char *phase, int x, int y)
+{
+    char line[32];
+    int len = snprintf(line, sizeof(line), "TOUCH %s %d %d\n", phase, x, y);
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    return usb_serial_jtag_write_bytes(line, len, 0) == len;
+#else
+    size_t free_bytes;
+    if (uart_get_tx_buffer_free_size(CONFIG_ESP_CONSOLE_UART_NUM, &free_bytes) != ESP_OK || free_bytes < (size_t)len)
+        return false;
+    return uart_write_bytes(CONFIG_ESP_CONSOLE_UART_NUM, line, len) == len;
+#endif
+}
+
+static void flush_touch_edges(void)
+{
+    if (touch_stream.pending_down) {
+        if (!send_touch_sample("DOWN", touch_stream.down_x, touch_stream.down_y))
+            return;
+        touch_stream.pending_down = false;
+    }
+    if (touch_stream.pending_up && send_touch_sample("UP", touch_stream.up_x, touch_stream.up_y)) {
+        touch_stream.pending_up = false;
+        touch_stream.active = false;
+    }
 }
 
 static bool console_read_exact(uint8_t *dst, size_t n, int timeout_ms)
@@ -402,6 +437,22 @@ static bool coordinate(const char **text, int limit, int *out)
 
 static void process_line(const char *line)
 {
+    if (!strcmp(line, "layoutinfo")) {
+        console_write_str("LAYOUTINFO 1024 600 " CONFIG_IDF_TARGET "\n");
+        return;
+    }
+    if (!strncmp(line, "layoutput ", 10)) {
+        const char *error = shoal_layout_request(line + 10);
+        if (error)
+            console_write_str(error);
+        return;
+    }
+    if (!strcmp(line, "touchstream on") || !strcmp(line, "touchstream off")) {
+        memset(&touch_stream, 0, sizeof(touch_stream));
+        touch_stream.enabled = !strcmp(line, "touchstream on");
+        console_write_str(touch_stream.enabled ? "TOUCHSTREAM ON\n" : "TOUCHSTREAM OFF\n");
+        return;
+    }
     if (!strcmp(line, "sdinfo")) {
         shoal_sdcard_log_info();
         return;
@@ -669,7 +720,7 @@ static void measure_present(esp_gsp_handle_t ui, int64_t now, unsigned advanced,
 
 static void draw(const esp_gsp_canvas_surface_t *surface, void *ctx)
 {
-    if (assets_suspended || surface->pixel_format != ESP_GSP_CANVAS_PIXEL_RGB565)
+    if (assets_suspended || !shoal_layout_check_tile(ctx, surface))
         return;
     int64_t start = esp_timer_get_time();
     shoal_render(&world, active_assets(), surface->pixels, (int)(surface->stride_bytes / 2),
@@ -688,11 +739,14 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     static int64_t fraction;
     static ShoalNestStage previous_nest[SHOAL_MAX_SCENES];
     static bool shark_visible;
-    int old_rate = target_fps;
     int64_t start = esp_timer_get_time();
-    if (console)
-        poll_console();
-    if (assets_suspended)
+    ShoalView *view = ctx;
+    if (console) {
+        if (!shoal_layout_owns_console())
+            poll_console();
+        flush_touch_edges();
+    }
+    if (assets_suspended || shoal_layout_switching())
         return;
 
     int64_t now = esp_timer_get_time();
@@ -708,10 +762,16 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
         damage.initialized = false;
 #endif
     }
-    if (old_rate != target_fps) {
-        ESP_ERROR_CHECK(esp_gsp_timer_delete(ui, animation_timer));
-        animation_timer = esp_gsp_timer_create(ui, 1000 / target_fps, tick, NULL);
-        ESP_ERROR_CHECK(animation_timer ? ESP_OK : ESP_ERR_NO_MEM);
+    if (view->timer_fps != target_fps) {
+        void *next = esp_gsp_timer_create(ui, 1000 / target_fps, tick, view);
+        if (next) {
+            if (esp_gsp_timer_delete(ui, view->timer) == ESP_OK) {
+                view->timer = next;
+                view->timer_fps = target_fps;
+            } else {
+                esp_gsp_timer_delete(ui, next);
+            }
+        }
     }
     ShoalNestStage nest = world.ecology.nurseries[world.scene].stage;
     if (previous_nest[world.scene] != nest) {
@@ -736,12 +796,15 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     };
     portEXIT_CRITICAL(&stats_lock);
 #if CONFIG_SHOAL_PRESENT_FULL
-    ESP_ERROR_CHECK(esp_gsp_canvas_invalidate(ui, GSP_AQUARIUM_BIND_HABITAT));
+    esp_gsp_canvas_invalidate(ui, view->habitat);
 #else
     for (unsigned i = 0; i < count; i++) {
         ShoalRect r = changed[i];
         gsp_rect_t dirty = {.x1 = r.x, .y1 = r.y, .x2 = r.x + r.w, .y2 = r.y + r.h};
-        ESP_ERROR_CHECK(esp_gsp_canvas_invalidate_dirty(ui, GSP_AQUARIUM_BIND_HABITAT, dirty));
+        if (esp_gsp_canvas_invalidate_dirty(ui, view->habitat, dirty) != ESP_OK) {
+            damage.initialized = false;
+            break;
+        }
     }
 #endif
 }
@@ -751,26 +814,44 @@ static void on_pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool pressed, 
     static bool was_pressed, tracking, dragging;
     static int32_t down_x, down_y;
     static int64_t down_us;
-    if (assets_suspended)
+    if (assets_suspended || shoal_layout_switching())
         return;
     int64_t now = esp_timer_get_time();
     bool inside = x >= 0 && x < SHOAL_WIDTH && y >= 0 && y < SHOAL_HEIGHT;
+    x = x < 0 ? 0 : (x >= SHOAL_WIDTH ? SHOAL_WIDTH - 1 : x);
+    y = y < 0 ? 0 : (y >= SHOAL_HEIGHT ? SHOAL_HEIGHT - 1 : y);
     if (pressed && !was_pressed) {
         tracking = inside;
         down_x = x;
         down_y = y;
         down_us = now;
         dragging = false;
+        if (inside && touch_stream.enabled && !touch_stream.active) {
+            touch_stream.active = touch_stream.pending_down = true;
+            touch_stream.down_x = x;
+            touch_stream.down_y = y;
+            touch_stream.next_move_us = now + 40000;
+            flush_touch_edges();
+        }
     } else if (tracking && pressed && was_pressed) {
         int32_t dx = x - down_x, dy = y - down_y;
-        if (!dragging && y > 48 && (dx * dx + dy * dy >= 18 * 18 || now - down_us > 220000)) {
-            dragging = true;
+        bool start_drag = !dragging && y > 48 && (dx * dx + dy * dy >= 18 * 18 || now - down_us > 220000);
+        dragging |= start_drag;
+        if (dragging)
             shoal_pointer_lure(&world, x, y, true);
-        } else if (dragging) {
-            shoal_pointer_lure(&world, x, y, true);
+        if (touch_stream.active && !touch_stream.pending_down && !touch_stream.pending_up &&
+            (start_drag || now >= touch_stream.next_move_us)) {
+            send_touch_sample("MOVE", x, y);
+            touch_stream.next_move_us = now + 40000;
         }
     } else if (tracking && !pressed && was_pressed) {
         tracking = false;
+        if (touch_stream.active && !touch_stream.pending_up) {
+            touch_stream.pending_up = true;
+            touch_stream.up_x = x;
+            touch_stream.up_y = y;
+            flush_touch_edges();
+        }
         if (dragging) {
             shoal_pointer_lure(&world, x, y, false);
             dragging = false;
@@ -788,11 +869,13 @@ static void on_pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool pressed, 
 
 static void prepare(esp_gsp_handle_t ui, void *ctx)
 {
-    ESP_ERROR_CHECK(esp_gsp_set_pointer_observer(ui, on_pointer, NULL));
-    ESP_ERROR_CHECK(esp_gsp_canvas_set_draw_cb(ui, GSP_AQUARIUM_BIND_HABITAT, draw, NULL));
+    ShoalView *view = ctx;
+    if (esp_gsp_set_pointer_observer(ui, on_pointer, NULL) != ESP_OK ||
+        esp_gsp_canvas_set_draw_cb(ui, view->habitat, draw, view) != ESP_OK)
+        return;
     last_step = esp_timer_get_time();
-    animation_timer = esp_gsp_timer_create(ui, 1000 / target_fps, tick, NULL);
-    ESP_ERROR_CHECK(animation_timer ? ESP_OK : ESP_ERR_NO_MEM);
+    view->timer_fps = target_fps;
+    view->timer = esp_gsp_timer_create(ui, 1000 / target_fps, tick, view);
 }
 
 void app_main(void)
@@ -826,7 +909,7 @@ void app_main(void)
 
     esp_gsp_handle_t ui;
     esp_gsp_config_t app = gsp_bundle_config();
-    ESP_ERROR_CHECK(esp_gsp_esp_lcd_start_prepared(&app, &lcd, prepare, NULL, &ui));
+    ESP_ERROR_CHECK(shoal_layout_start(&app, GSP_AQUARIUM_BIND_HABITAT, &lcd, prepare, &ui));
     ESP_LOGI(TAG, "SHOAL_READY target=%s fish=%u sd_pack=%d free_psram=%u renderer=GSP-Canvas/ESP-LCD",
              CONFIG_IDF_TARGET, world.count, using_sd_pack ? 1 : 0,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -834,6 +917,13 @@ void app_main(void)
     uint32_t previous = esp_gsp_frame_count(ui);
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2));
+        const char *reply = shoal_layout_service(&ui, console_read_exact, console_write_str);
+        if (reply) {
+            console_write_str(reply);
+            previous = ui ? esp_gsp_frame_count(ui) : 0;
+        }
+        if (!ui)
+            continue;
         uint32_t current = esp_gsp_frame_count(ui);
         if (current != previous) {
             int64_t now = esp_timer_get_time();
