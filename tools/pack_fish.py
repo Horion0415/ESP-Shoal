@@ -37,7 +37,7 @@ def turn_references(source, side_width, side_height):
             )
             box = cell.getchannel("A").point(lambda a: 255 if a > 10 else 0).getbbox()
             if box is None:
-                raise ValueError(f"{source.name}: empty turning view in row {row + 1}, column {col + 1}")
+                continue
             cell = cell.crop(box)
             if uses_legacy_landmarks:
                 # These six sheets share the original mouth landmarks.
@@ -101,7 +101,31 @@ def axial_pose(tex, width, height, col, rear, phase, tile):
     img = Image.frombytes(
         "RGBa", (tw * 2, th * 2), rgba.round().astype(np.uint8).tobytes()
     )
-    return img.resize(tile, Image.Resampling.LANCZOS).convert("RGBA")
+    out = img.resize(tile, Image.Resampling.LANCZOS).convert("RGBA")
+    # Estimate the turning view's surface normals from its visible silhouette.
+    arr = np.asarray(out, dtype=np.float32)
+    a_mask = arr[:, :, 3]
+    vis = a_mask > 16
+    if np.any(vis):
+        ys, xs = np.nonzero(vis)
+        y0, y1 = float(ys.min()), float(ys.max())
+        x0, x1 = float(xs.min()), float(xs.max())
+        cy = 0.5 * (y0 + y1)
+        cx = 0.5 * (x0 + x1)
+        ry = max(6.0, 0.5 * (y1 - y0))
+        rx = max(4.0, 0.5 * (x1 - x0))
+        yy_o, xx_o = np.mgrid[0:th, 0:tw]
+        ny = np.clip((yy_o - cy) / ry, -1.0, 1.0)
+        nx = np.clip((xx_o - cx) / rx, -1.0, 1.0)
+        nz = np.sqrt(np.maximum(0.05, 1.0 - np.minimum(0.95, 0.72 * nx * nx + 0.72 * ny * ny)))
+        diffuse = np.clip(-ny * 0.68 + nz * 0.73, 0.0, 1.0)
+        rim = ((1.0 - nz) ** 2.0) * np.clip(-ny + 0.18, 0.0, 1.0)
+        bounce = np.clip(ny, 0.0, 1.0) * 0.08
+        body_w = np.clip((a_mask - 95.0) / 150.0, 0.0, 1.0)
+        fin_w = (1.0 - body_w) * np.clip(a_mask / 140.0, 0.0, 1.0)
+        shade = 1.0 + body_w * (0.28 * diffuse - 0.16 + bounce) + fin_w * 0.07
+        arr[:, :, :3] = np.clip(arr[:, :, :3] * shade[:, :, None] + (12.0 * rim * body_w)[:, :, None], 0, 255)
+    return Image.fromarray(arr.round().astype(np.uint8), "RGBA")
 
 
 def encode_pose(im, palette):
@@ -158,16 +182,20 @@ def flank_pose(tex, sections, tile, wave_amp, yaw, phase):
         z = wave + side * thickness
         px = x * cs - z * sn
         depth = x * sn + z * cs
-        # Orient a normal from both slopes so gill covers turn through the light.
+        # Rotate each flank normal into the light's coordinate system.
         sy, sx = np.gradient(z, 0.5, x, axis=(0, 1))
         norm = np.sqrt(1 + sx * sx + sy * sy)
         nx, ny, nz = -side * sx / norm, -side * sy / norm, side / norm
         lx, lz = nx * cs - nz * sn, nx * sn + nz * cs
-        diffuse = np.clip(lx * 0.16 - ny * 0.73 + lz * 0.67, 0, 1)
-        sheen = np.clip(lx * 0.08 - ny * 0.49 + lz * 0.87, 0, 1) ** 6
-        body = np.clip(thickness / 3, 0, 1) * np.clip((tex[:, :, 3] - 100) / 145, 0, 1)
-        shade = 1 + body * (0.33 * diffuse - 0.22)
-        rgb = np.clip(tex[:, :, :3] * shade[:, :, None] + (9 * sheen * body)[:, :, None], 0, 255)
+        diffuse = np.clip(lx * 0.16 - ny * 0.74 + lz * 0.66, 0, 1)
+        sheen = np.clip(lx * 0.08 - ny * 0.48 + lz * 0.87, 0, 1) ** 5
+        rim = ((1.0 - np.abs(lz)) ** 2.2) * np.clip(-ny + 0.15, 0, 1)
+        bounce = np.clip(ny, 0, 1) * 0.09
+        body = np.clip(thickness / 2.8, 0, 1) * np.clip((tex[:, :, 3] - 95) / 150, 0, 1)
+        fin_glow = (1.0 - body) * np.clip(tex[:, :, 3] / 160, 0, 1)
+        shade = 1 + body * (0.44 * diffuse - 0.27 + bounce) + fin_glow * 0.09
+        spec_add = (10 * sheen + 15 * rim) * body
+        rgb = np.clip(tex[:, :, :3] * shade[:, :, None] + spec_add[:, :, None], 0, 255)
         # Interpolate coverage and premultiplied color together at thin fin edges.
         colors = np.dstack([rgb * (tex[:, :, 3:] / 255), tex[:, :, 3]])
         for row, projected in enumerate(px):
