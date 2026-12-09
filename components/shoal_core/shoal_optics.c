@@ -158,6 +158,15 @@ static uint8_t lerp_u8(int a, int b, float t)
 ShoalLightingState shoal_optics_lighting(const ShoalWaterOptics *optics,
                                          ShoalLightMode mode, float day_phase)
 {
+    static const ShoalWaterOptics *s_copt;
+    static ShoalLightMode s_cmode;
+    static float s_cphase;
+    static ShoalLightingState s_cout;
+    static bool s_cvalid;
+    if (s_cvalid && s_copt == optics && s_cmode == mode &&
+        (mode != SHOAL_LIGHT_AUTO || s_cphase == day_phase))
+        return s_cout;
+
     // Anchor keyframes (gains in Q7 where 128 = 1.0x):
     // 0: Dawn (warm rose-gold), 1: Day (neutral bright), 2: Dusk (amber-copper), 3: Night (deep moonlight blue)
     static const int k_r[4] = {134, 128, 138, 66};
@@ -194,6 +203,7 @@ ShoalLightingState shoal_optics_lighting(const ShoalWaterOptics *optics,
     out.fog_r = (uint8_t)clampi((optics->fog[0] * out.r_gain) >> 7, 4, 240);
     out.fog_g = (uint8_t)clampi((optics->fog[1] * out.g_gain) >> 7, 6, 240);
     out.fog_b = (uint8_t)clampi((optics->fog[2] * out.b_gain) >> 7, 8, 248);
+    s_copt = optics; s_cmode = mode; s_cphase = day_phase; s_cout = out; s_cvalid = true;
     return out;
 }
 
@@ -239,14 +249,14 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
     float v_light = 1.09f - 0.25f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
-    // Vivid foreground-to-deep 3D atmospheric depth separation while preserving far markings (>=50% span)!
+    // Vivid foreground-to-deep 3D optical focus & aerial-perspective separation (far markings >=50% span)!
     float front_light = fish ? (1.f - d) * (1.f - light->night_factor / 255.f) : 0.f;
-    v_light *= 1.f + 0.16f * front_light - 0.05f * d * d;
+    v_light *= 1.f + 0.18f * front_light - 0.06f * d * d;
     float min_veil = optics->is_marine ? 0.105f : (optics->fog_strength > 165 ? 0.145f : 0.095f);
-    min_veil *= 1.f - 0.72f * front_light;
-    float fog_base = d * d * 0.52f + d * 0.46f;
-    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.52f, 0.0f, 0.62f);
-    float red_abs = 1.0f - d * (optics->is_marine ? 0.28f : 0.16f);
+    min_veil *= 1.f - 0.78f * front_light;
+    float fog_base = d * d * 0.56f + d * 0.44f;
+    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.54f, 0.0f, 0.64f);
+    float red_abs = 1.0f - d * (optics->is_marine ? 0.30f : 0.17f);
 
     // Combined multiplicative channel gains in Q8 (256 = 1.0x)
     int mul_r = (int)(optics->ambient[0] * (light->r_gain * (1.0f / 128.0f)) * v_light * red_abs + 0.5f);

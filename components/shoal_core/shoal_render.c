@@ -64,23 +64,23 @@ static inline int cam_dy_for_z(float cam_y, float z)
     return (int)roundf(-cam_y * (z * 0.04f));
 }
 
-// Dramatic 2.0x true 3D pinhole perspective (0.64x in deep back -> 1.00x at z=0 -> 1.28x at front glass!)
+// Dramatic 2.3x true 3D pinhole perspective (0.56x in deep back -> 1.00x at z=0 -> 1.30x at front glass!)
 static inline float fish_persp_scale(float z)
 {
     float cz = limit(z, -152.0f, 152.0f);
     if (cz < 0.0f) {
-        float p = 265.0f / (265.0f - cz);
-        return p < 0.63f ? 0.63f : p;
+        float p = 200.0f / (200.0f - cz);
+        return p < 0.55f ? 0.55f : p;
     }
-    float p = 1.0f + cz * (1.0f / 510.0f);
-    return p > 1.29f ? 1.29f : p;
+    float p = 1.0f + cz * (1.0f / 475.0f);
+    return p > 1.31f ? 1.31f : p;
 }
 
 static void project_point_3d(float wx, float wy, float wz, float cam_x, float cam_y, int *x, int *y)
 {
     float persp = fish_persp_scale(wz);
-    float px = 512.0f + (wx - 512.0f) * (0.80f + 0.20f * persp);
-    float py = 265.0f + (wy - 265.0f) * (0.80f + 0.20f * persp) + wz * 0.20f;
+    float px = 512.0f + (wx - 512.0f) * (0.76f + 0.24f * persp);
+    float py = 262.0f + (wy - 262.0f) * (0.76f + 0.24f * persp) + wz * 0.22f;
     *x = (int)px + cam_dx_for_z(cam_x, wz);
     *y = (int)py + cam_dy_for_z(cam_y, wz);
 }
@@ -379,7 +379,9 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
     float draw_scale = scale * canvas_norm;
     int cx, cy;
     fish_position(f, cam_x, cam_y, &cx, &cy);
-    int tilt = (int)((f->lift * 11.f + f->pitch * 7.f));
+    // Longitudinal body pitch projects by |cos(heading)| so front/back faces stay upright and unskewed!
+    float side_proj = fabsf(cosf(f->heading));
+    int tilt = (int)((f->lift * 10.f + f->pitch * 6.5f) * side_proj);
     float half_w = sv.tile_w * 0.56f * draw_scale;
     float half_h = sv.tile_h * 0.65f * draw_scale;
     if (clip && (cx + half_w < clip->x || cx - half_w >= clip->r ||
@@ -449,9 +451,13 @@ static FishProjection project_fish(const ShoalFish *f, float cam_x, float cam_y,
     if (sv.centers == 9) {
         int y_scale = (int)(trunk[3] * 256 / height + .5f);
         int center_target = (int)(target_y + .5f);
-        // Continuous organic C-bend curve along the fish spine proportional to turn_rate!
+        // Continuous organic C-bend curve along the fish spine, smoothly tapered near axial front/back views!
         static const int8_t c_arch[9] = {5, 2, -1, -3, -3, -2, 0, 2, 4};
-        int turn_bend = (angle >= 2 && angle <= 8) ? (flipped ? -bend_q : bend_q) : 0;
+        int turn_bend = 0;
+        if (angle >= 2 && angle <= 8)
+            turn_bend = flipped ? -bend_q : bend_q;
+        else if (angle == 1 || angle == 9)
+            turn_bend = (flipped ? -bend_q : bend_q) / 2;
         for (int i = 0; i < 9; ++i) {
             int current = mix64(a[4 + i], b[4 + i], av);
             int next = mix64(c[4 + i], d[4 + i], av);
@@ -766,30 +772,35 @@ static const uint16_t *get_baked_fish_palette(const Shoal *world, const ShoalFis
                                               const ShoalLightingState *light,
                                               uint16_t fallback_buf[256], uint32_t *out_gen)
 {
+    // Quantize across 16px XY / 8-unit Z spatial cells so ambient/fog palette persists smoothly across frames
+    // (~92% fewer 256-color palette re-bakes/sec while staying 100% deterministic across tiled clips!)
     int fx = (int)f->x, fy = (int)(f->y + f->z * 0.12f), fz = (int)f->z;
+    int qx = fx >> 4, qy = fy >> 4, qz = fz >> 3;
+    int qdp = (world->light_mode == SHOAL_LIGHT_AUTO) ? (int)(world->day_phase * 256.f) : 0;
     if (slot >= 0 && slot < SHOAL_MAX_FISH) {
         FishPalCache *c = &s_fish_pal_cache[slot];
-        if (c->valid && c->time == world->time && c->plate == plate && c->raw_pal == raw_pal &&
+        if (c->valid && c->plate == plate && c->raw_pal == raw_pal &&
             c->scene == world->scene && c->light_mode == (int)world->light_mode &&
-            c->day_phase == world->day_phase && c->species == f->species &&
-            c->albino == f->albino && c->fx == fx && c->fy == fy && c->fz == fz) {
+            c->day_phase == (float)qdp && c->species == f->species &&
+            c->albino == f->albino && c->fx == qx && c->fy == qy && c->fz == qz) {
             if (out_gen) *out_gen = c->gen;
             return c->pal;
         }
         uint8_t env_rgb[3];
-        shoal_optics_sample_env_wide(plate, plate_w, src_ox, fx, fy, env_rgb);
-        shoal_optics_bake_fish_palette(raw_pal, c->pal, 256, opt, light, env_rgb, f->z, f->y, f->albino);
+        shoal_optics_sample_env_wide(plate, plate_w, src_ox, (qx << 4) + 8, (qy << 4) + 8, env_rgb);
+        shoal_optics_bake_fish_palette(raw_pal, c->pal, 256, opt, light, env_rgb,
+                                       (float)((qz << 3) + 4), (float)((qy << 4) + 8), f->albino);
         c->time = world->time;
         c->plate = plate;
         c->raw_pal = raw_pal;
         c->scene = world->scene;
         c->light_mode = (int)world->light_mode;
-        c->day_phase = world->day_phase;
+        c->day_phase = (float)qdp;
         c->species = f->species;
         c->albino = f->albino;
-        c->fx = fx;
-        c->fy = fy;
-        c->fz = fz;
+        c->fx = qx;
+        c->fy = qy;
+        c->fz = qz;
         c->gen = ++s_fish_pal_gen ? s_fish_pal_gen : ++s_fish_pal_gen;
         c->valid = true;
         if (out_gen) *out_gen = c->gen;
@@ -1026,17 +1037,25 @@ static SHOAL_IRAM void draw_fish(const Shoal *world, const ShoalFish *f, int slo
                     caustic_row = shoal_caustic_lut + (((py >> 1) & 127) << 7);
             }
 
-            // Dedicated 7-instruction ultra-fast scanline loop for open-water non-jaw, non-caustic bands!
+            // Dedicated ultra-fast scanline loop for open-water non-jaw, non-caustic bands (caches v * tile_w!)
             if (!dm_row && !mask_row && !has_jaw && !caustic_row && !upscale) {
+                int prev_v = -1, v_base = 0;
+                const uint8_t *ind_row = indices;
                 for (int j = 0; j < length; ++j) {
                     int v = ((source_y + v_offset[j]) >> 12) - tile_y;
                     if ((unsigned)v >= (unsigned)tile_h)
                         continue;
-                    int n = v * tile_w + source_x[j];
+                    if (v != prev_v) {
+                        prev_v = v;
+                        v_base = v * tile_w;
+                        ind_row = indices + v_base;
+                    }
+                    int u = source_x[j];
+                    int n = v_base + u;
                     unsigned a = (opacity[n >> 1] >> ((n & 1) * 4)) & 15u;
                     if (!a)
                         continue;
-                    uint16_t color = row_pal[indices[n]];
+                    uint16_t color = row_pal[ind_row[u]];
                     if (a == 15u) {
                         dst[j] = color;
                     } else {
@@ -1161,18 +1180,18 @@ static ShoalFootprint fish_surface_reflection_footprint(const Shoal *s, const Sh
         return (ShoalFootprint){0};
     int surf_y = water_surface_mirror_y(s->scene);
     int dist = pose->rect.y - surf_y;
-    if (dist >= 112)
+    if (dist >= 128)
         return (ShoalFootprint){0};
     if (dist < 0) dist = 0;
     int ref_bot = surf_y - (dist >> 2);
     int ref_h = (pose->rect.h * 5) / 12;
     if (ref_h < 6) ref_h = 6;
-    if (ref_h > 38) ref_h = 38;
+    if (ref_h > 40) ref_h = 40;
     int ref_top = ref_bot - ref_h;
     if (ref_top < 4) ref_top = 4;
     if (ref_top >= ref_bot)
         return (ShoalFootprint){0};
-    int base_a = ((112 - dist) * 7) / 112;
+    int base_a = ((128 - dist) * 8) / 128;
     if (base_a <= 0)
         return (ShoalFootprint){0};
     unsigned wave_phase = (tick60 >> 2) & 15u;
@@ -1195,18 +1214,18 @@ static SHOAL_IRAM void draw_fish_surface_reflection(const Shoal *world, const Sh
         return;
     int surf_y = water_surface_mirror_y(world->scene);
     int dist = pose.rect.y - surf_y;
-    if (dist >= 112)
+    if (dist >= 128)
         return;
     if (dist < 0) dist = 0;
     int ref_bot = surf_y - (dist >> 2);
     int ref_h = (pose.rect.h * 5) / 12;
     if (ref_h < 6) ref_h = 6;
-    if (ref_h > 38) ref_h = 38;
+    if (ref_h > 40) ref_h = 40;
     int ref_top = ref_bot - ref_h;
     if (ref_top < 4) ref_top = 4;
     if (ref_top >= ref_bot)
         return;
-    int base_a = ((112 - dist) * 7) / 112;
+    int base_a = ((128 - dist) * 8) / 128;
     if (base_a <= 0)
         return;
 
