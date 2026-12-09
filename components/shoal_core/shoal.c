@@ -675,16 +675,27 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
                 f->goal_z = copysignf(42.f + fabsf((float)landmarks[sc][lm][2]), f->z);
                 f->state = SHOAL_FISH_GRAZE;
             } else if (centerpiece && !sp->schooling) {
-                // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully with occasional hover-inspect pauses
-                if (s->diorama_3d && s->scene == 0 && random_unit(s) < 0.35f) {
+                // Discus, Angelfish, Betta, Moorish Idol, Koi glide gracefully in full 3D depth!
+                float r3d = random_unit(s);
+                if (s->diorama_3d && s->scene == 0 && r3d < 0.35f) {
                     // Thread right through the mossy driftwood arch window!
                     f->goal_x = 555.f + (random_unit(s) - 0.5f) * 85.f;
                     f->goal_y = 305.f + (random_unit(s) - 0.5f) * 55.f;
                     f->goal_z = f->z < 0.f ? (48.f + random_unit(s) * 45.f) : (-68.f + random_unit(s) * 35.f);
-                } else {
-                    f->goal_x = patrol_x(f, forward_x, 120.f + random_unit(s) * 245.f, 205.f);
+                } else if (r3d < 0.34f) {
+                    // Front-glass curiosity glide: swim diagonally toward the viewer showing 3/4 face & full size!
+                    f->goal_x = limit(f->x + (random_unit(s) - 0.5f) * 240.f, 185.f, 839.f);
                     f->goal_y = preferred_y_for_species(s, f->species);
-                    f->goal_z = -75.f + random_unit(s) * 155.f;
+                    f->goal_z = 92.f + random_unit(s) * 40.f;
+                } else if (r3d < 0.66f) {
+                    // Deep-tank recess weave: bank smoothly behind driftwood/corals into far underwater depth!
+                    f->goal_x = patrol_x(f, forward_x, 95.f + random_unit(s) * 190.f, 195.f);
+                    f->goal_y = preferred_y_for_species(s, f->species);
+                    f->goal_z = -126.f + random_unit(s) * 68.f;
+                } else {
+                    f->goal_x = patrol_x(f, forward_x, 115.f + random_unit(s) * 225.f, 200.f);
+                    f->goal_y = preferred_y_for_species(s, f->species);
+                    f->goal_z = -112.f + random_unit(s) * 234.f;
                 }
                 f->state = SHOAL_FISH_CRUISE;
             } else {
@@ -969,10 +980,20 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     float min_x = s->diorama_3d ? 68.f : 42.f;
     float max_x = s->diorama_3d ? 956.f : 982.f;
     float min_y = s->diorama_3d ? 54.f : 38.f;
+    // Lifelike swim-bladder hover micro-bob when hovering/cruising slowly (never looks like a frozen sprite!)
+    float hover_bob = (!bottom && f->speed < 28.f)
+                          ? sinf((float)t * 2.15f + f->temperament * 6.28f + (float)i) * (1.8f * (1.f - f->speed * (1.f / 28.f)))
+                          : 0.f;
     f->x = limit(f->x + (vx + cur_push) * dt, min_x, max_x);
-    f->y = limit(f->y + f->lift * vertical_pace * dt, min_y,
+    f->y = limit(f->y + (f->lift * vertical_pace + hover_bob) * dt, min_y,
                  shoal_substrate_height(s->scene, f->x, f->z) - f->size * 8);
     f->z = limit(f->z + sinf(f->heading) * f->speed * dt, -152, 152);
+    // Natural surface wake ripple when an upper-tank fish brushes near the water meniscus
+    if (!bottom && f->y < 58.f && s->ripple_age > 3.2f && f->speed > 18.f) {
+        s->ripple_x = limit(f->x + facing * 18.f, 40.f, SHOAL_WIDTH - 40.f);
+        s->ripple_y = 32.f;
+        s->ripple_age = 0.25f;
+    }
 
     if (lured && !feeding) {
         f->resume_state = f->state;

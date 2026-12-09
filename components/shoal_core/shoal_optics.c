@@ -239,14 +239,14 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
     float v_light = 1.09f - 0.25f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
-    // Crisp foreground-to-deep atmospheric depth-of-field separation while preserving far markings (>=50% span)!
+    // Vivid foreground-to-deep 3D atmospheric depth separation while preserving far markings (>=50% span)!
     float front_light = fish ? (1.f - d) * (1.f - light->night_factor / 255.f) : 0.f;
-    v_light *= 1.f + 0.14f * front_light - 0.03f * d * d;
+    v_light *= 1.f + 0.16f * front_light - 0.05f * d * d;
     float min_veil = optics->is_marine ? 0.105f : (optics->fog_strength > 165 ? 0.145f : 0.095f);
-    min_veil *= 1.f - 0.62f * front_light;
-    float fog_base = d * d * 0.48f + d * 0.48f;
-    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.50f, 0.0f, 0.60f);
-    float red_abs = 1.0f - d * (optics->is_marine ? 0.25f : 0.15f);
+    min_veil *= 1.f - 0.72f * front_light;
+    float fog_base = d * d * 0.52f + d * 0.46f;
+    float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.52f, 0.0f, 0.62f);
+    float red_abs = 1.0f - d * (optics->is_marine ? 0.28f : 0.16f);
 
     // Combined multiplicative channel gains in Q8 (256 = 1.0x)
     int mul_r = (int)(optics->ambient[0] * (light->r_gain * (1.0f / 128.0f)) * v_light * red_abs + 0.5f);

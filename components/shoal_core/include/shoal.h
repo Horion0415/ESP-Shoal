@@ -251,7 +251,7 @@ typedef struct {
     const uint8_t *depth_map;     // v2 1024x600 soft depth+alpha map: hi4=layer(0..15), lo4=alpha(0..15)
     const uint16_t *lit_pixels;   // Optional circadian-graded 1024x600 RGB565 far viewport plate
     const ShoalHabitatSpec *spec; // Optional v2/v3 habitat metadata & optics
-    const uint8_t *occ_tiles;     // Optional 16x10 coarse tile max occluder layer (64x60px tiles)
+    const uint8_t *occ_tiles;     // Optional 32x20 fine tile max occluder layer (32x30px tiles)
     uint16_t plate_w;             // 0 or 1024 = standard; 1120 = wide 3D parallax plate
     ShoalLayer mid_layer;         // v3 physical midground hardscape (z = 0, SHLY RLE)
     ShoalLayer fore_layer;        // v3 physical foreground glass frame (z = +105, SHLY RLE)

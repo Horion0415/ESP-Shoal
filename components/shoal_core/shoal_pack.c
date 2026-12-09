@@ -326,6 +326,10 @@ static void free_scene_buffers(ShoalPack *pack, int scene)
         memset(&b->anim, 0, sizeof(b->anim));
     }
     b->spec = NULL;
+    if (pack->occ_tiles[scene]) {
+        pack->free_fn(pack->occ_tiles[scene]);
+        pack->occ_tiles[scene] = NULL;
+    }
     b->occ_tiles = NULL;
     b->plate_w = 0;
     b->lit_pixels = NULL;
@@ -346,26 +350,26 @@ static void free_species_buffer(ShoalPack *pack, int idx)
     }
 }
 
-static void build_occ_tiles(const uint8_t *depth_map, uint8_t tiles[160])
+static void build_occ_tiles(const uint8_t *depth_map, uint8_t tiles[640])
 {
-    memset(tiles, 0, 160);
+    memset(tiles, 0, 640);
     if (!depth_map)
         return;
-    for (int ty = 0; ty < 10; ++ty) {
-        int y0 = ty * 60, y1 = y0 + 60;
+    for (int ty = 0; ty < 20; ++ty) {
+        int y0 = ty * 30, y1 = y0 + 30;
         for (int y = y0; y < y1; ++y) {
             const uint8_t *row = depth_map + y * SHOAL_WIDTH;
-            for (int tx = 0; tx < 16; ++tx) {
-                uint8_t mx = tiles[ty * 16 + tx];
-                const uint8_t *p = row + tx * 64;
-                for (int x = 0; x < 64; ++x) {
+            for (int tx = 0; tx < 32; ++tx) {
+                uint8_t mx = tiles[ty * 32 + tx];
+                const uint8_t *p = row + (tx << 5);
+                for (int x = 0; x < 32; ++x) {
                     uint8_t v = p[x];
                     if (v & 15u) {
                         uint8_t lay = v >> 4;
                         if (lay > mx) mx = lay;
                     }
                 }
-                tiles[ty * 16 + tx] = mx;
+                tiles[ty * 32 + tx] = mx;
             }
         }
     }
@@ -435,9 +439,17 @@ static bool load_v2_scene(ShoalPack *pack, int scene)
         b->depth_map = read_file_alloc(path, depth_bytes, depth_bytes, pack->alloc_fn, pack->free_fn, true, &depth_size);
         if (!b->depth_map && depth_size) goto invalid_scene;
         if (b->depth_map) {
-            build_occ_tiles(b->depth_map, pack->occ_tiles[scene]);
-            b->occ_tiles = pack->occ_tiles[scene];
+            uint8_t *tiles = pack->alloc_fn(640, false);
+            if (tiles) {
+                build_occ_tiles(b->depth_map, tiles);
+                pack->occ_tiles[scene] = tiles;
+                b->occ_tiles = tiles;
+            } else {
+                pack->occ_tiles[scene] = NULL;
+                b->occ_tiles = NULL;
+            }
         } else {
+            pack->occ_tiles[scene] = NULL;
             b->occ_tiles = NULL;
         }
     } else {

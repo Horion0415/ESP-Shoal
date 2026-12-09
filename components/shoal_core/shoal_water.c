@@ -269,21 +269,23 @@ static inline void shan_eval_phase(unsigned tick, unsigned fps_hz, unsigned fram
     *out_alpha = (pos_q1 & 1u) ? 8u : 0u;
 }
 
-int shoal_water_anim_skip_top_rows(const ShoalBackdrop *bg, int x, int y, int w, int h)
+void shoal_water_anim_clip_plate_rows(const ShoalBackdrop *bg, int x, int w, int *y0, int *y1)
 {
-    if (!bg || !bg->anim.blob || bg->anim.patch_count == 0)
-        return 0;
+    if (!bg || !bg->anim.blob || bg->anim.patch_count == 0 || *y0 >= *y1)
+        return;
     int r = x + w;
-    int best = 0;
     for (unsigned i = 0; i < bg->anim.patch_count; ++i) {
         const ShoalAnimPatch *pm = &bg->anim.patches[i];
-        if (x >= pm->x && r <= pm->x + pm->w && y >= pm->y && y < pm->y + pm->h) {
-            int cov = pm->y + pm->h - y;
-            if (cov > h) cov = h;
-            if (cov > best) best = cov;
+        if (x >= pm->x && r <= pm->x + pm->w) {
+            int py0 = pm->y, py1 = pm->y + pm->h;
+            if (py0 <= *y0 && py1 > *y0)
+                *y0 = py1 < *y1 ? py1 : *y1;
+            if (py0 < *y1 && py1 >= *y1)
+                *y1 = py0 > *y0 ? py0 : *y0;
+            if (*y0 >= *y1)
+                return;
         }
     }
-    return best;
 }
 
 // Persistent LUT cache for graded SHAN palette + pre-weighted 32-bit split-RGB565 cross-fade tables
@@ -353,36 +355,58 @@ static SHOAL_IRAM void draw_shan_patch(const WaterClip *c, const ShoalAnimPatch 
             const uint8_t *s0 = base0 + (size_t)(y - patch->y) * (size_t)patch->w + sx0;
             uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
             int k = 0;
+            // 32-bit 4-pixel bulk PSRAM load + paired 32-bit SRAM writes!
             for (; k + 3 < len; k += 4) {
-                uint8_t a0 = s0[k], a1 = s0[k + 1], a2 = s0[k + 2], a3 = s0[k + 3];
-                dst[k] = pal[a0];
-                dst[k + 1] = pal[a1];
-                dst[k + 2] = pal[a2];
-                dst[k + 3] = pal[a3];
+                uint32_t idx4;
+                memcpy(&idx4, s0 + k, 4);
+                uint32_t out01 = (uint32_t)pal[idx4 & 255u] | ((uint32_t)pal[(idx4 >> 8) & 255u] << 16);
+                uint32_t out23 = (uint32_t)pal[(idx4 >> 16) & 255u] | ((uint32_t)pal[idx4 >> 24] << 16);
+                memcpy(dst + k, &out01, 4);
+                memcpy(dst + k + 2, &out23, 4);
             }
             for (; k < len; ++k) dst[k] = pal[s0[k]];
         }
     } else if (eff_alpha == 8u) {
-        // Exact 50/50 blend uses ONE 1 KiB half-weight LUT (w0 == w1 -> half L1 cache footprint!)
+        // Exact 50/50 split-RGB565 single 1 KiB LUT (zero multiplies, 4-px static skip, bit-exact!)
         if (s_shan_lut.alpha != 8u) {
-            for (int i = 0; i < 256; ++i) {
-                uint32_t p32 = ((uint32_t)pal[i] | ((uint32_t)pal[i] << 16)) & 0x07e0f81fu;
-                s_shan_lut.w0[i] = p32 * 8u;
-            }
+            for (int i = 0; i < 256; ++i)
+                s_shan_lut.w0[i] = ((uint32_t)pal[i] | ((uint32_t)pal[i] << 16)) & 0x07e0f81fu;
             s_shan_lut.alpha = 8u;
         }
-        const uint32_t *wh = s_shan_lut.w0;
+        const uint32_t *p32 = s_shan_lut.w0;
         for (int y = y0; y < y1; ++y) {
             size_t row_off = (size_t)(y - patch->y) * (size_t)patch->w + (size_t)sx0;
             const uint8_t *s0 = base0 + row_off;
             const uint8_t *s1 = base1 + row_off;
             uint16_t *dst = c->out + (y - c->top) * c->stride + x0 - c->left;
-            for (int k = 0; k < len; ++k) {
+            int k = 0;
+            for (; k + 3 < len; k += 4) {
+                uint32_t v0, v1;
+                memcpy(&v0, s0 + k, 4);
+                memcpy(&v1, s1 + k, 4);
+                if (v0 == v1) {
+                    // Instant 4-pixel fast copy when patch quad is static between frames!
+                    uint32_t out01 = (uint32_t)pal[v0 & 255u] | ((uint32_t)pal[(v0 >> 8) & 255u] << 16);
+                    uint32_t out23 = (uint32_t)pal[(v0 >> 16) & 255u] | ((uint32_t)pal[v0 >> 24] << 16);
+                    memcpy(dst + k, &out01, 4);
+                    memcpy(dst + k + 2, &out23, 4);
+                } else {
+                    uint32_t r0 = ((p32[v0 & 255u] + p32[v1 & 255u]) >> 1) & 0x07e0f81fu;
+                    uint32_t r1 = ((p32[(v0 >> 8) & 255u] + p32[(v1 >> 8) & 255u]) >> 1) & 0x07e0f81fu;
+                    uint32_t r2 = ((p32[(v0 >> 16) & 255u] + p32[(v1 >> 16) & 255u]) >> 1) & 0x07e0f81fu;
+                    uint32_t r3 = ((p32[v0 >> 24] + p32[v1 >> 24]) >> 1) & 0x07e0f81fu;
+                    uint32_t out01 = (uint32_t)(uint16_t)(r0 | (r0 >> 16)) | ((uint32_t)(uint16_t)(r1 | (r1 >> 16)) << 16);
+                    uint32_t out23 = (uint32_t)(uint16_t)(r2 | (r2 >> 16)) | ((uint32_t)(uint16_t)(r3 | (r3 >> 16)) << 16);
+                    memcpy(dst + k, &out01, 4);
+                    memcpy(dst + k + 2, &out23, 4);
+                }
+            }
+            for (; k < len; ++k) {
                 uint8_t i0 = s0[k], i1 = s1[k];
                 if (i0 == i1) {
                     dst[k] = pal[i0];
                 } else {
-                    uint32_t res = ((wh[i0] + wh[i1]) >> 4) & 0x07e0f81fu;
+                    uint32_t res = ((p32[i0] + p32[i1]) >> 1) & 0x07e0f81fu;
                     dst[k] = (uint16_t)(res | (res >> 16));
                 }
             }
