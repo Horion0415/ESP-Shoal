@@ -65,7 +65,7 @@
       "file": "species/harlequin.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 491378
+      "bytes": 491742
     },
     {
       "id": "honey-gourami",
@@ -81,7 +81,7 @@
       "file": "species/panda-cory.sh5",
       "marine": false,
       "bottom": true,
-      "bytes": 503691
+      "bytes": 504339
     },
     {
       "id": "discus",
@@ -89,7 +89,7 @@
       "file": "species/discus.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 1019790
+      "bytes": 1057388
     },
     {
       "id": "angelfish",
@@ -97,7 +97,7 @@
       "file": "species/angelfish.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 1010722
+      "bytes": 954020
     },
     {
       "id": "betta",
@@ -105,7 +105,7 @@
       "file": "species/betta.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 974410
+      "bytes": 994268
     },
     {
       "id": "pleco",
@@ -113,7 +113,7 @@
       "file": "species/pleco.sh5",
       "marine": false,
       "bottom": true,
-      "bytes": 762400
+      "bytes": 725572
     },
     {
       "id": "clownfish",
@@ -121,7 +121,7 @@
       "file": "species/clownfish.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 644942
+      "bytes": 608605
     },
     {
       "id": "blue-tang",
@@ -129,7 +129,7 @@
       "file": "species/blue-tang.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 852868
+      "bytes": 804854
     },
     {
       "id": "yellow-tang",
@@ -137,7 +137,7 @@
       "file": "species/yellow-tang.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 874820
+      "bytes": 824406
     },
     {
       "id": "anthias",
@@ -145,7 +145,7 @@
       "file": "species/anthias.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 619012
+      "bytes": 581455
     },
     {
       "id": "electric-ram",
@@ -153,7 +153,7 @@
       "file": "species/electric-ram.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 788038
+      "bytes": 742125
     },
     {
       "id": "koi",
@@ -161,7 +161,7 @@
       "file": "species/koi.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 684866
+      "bytes": 645837
     },
     {
       "id": "moorish-idol",
@@ -169,7 +169,7 @@
       "file": "species/moorish-idol.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 1150088
+      "bytes": 1083082
     },
     {
       "id": "mandarin",
@@ -177,7 +177,7 @@
       "file": "species/mandarin.sh5",
       "marine": true,
       "bottom": true,
-      "bytes": 642284
+      "bytes": 606500
     }
   ],
   "stocks": [

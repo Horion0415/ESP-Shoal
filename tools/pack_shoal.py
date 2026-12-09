@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from pack_habitat import pack as pack_rgb565, planted_tank, foreground, RIVER_ROCKS, BLACKWATER_LEAVES
-from pack_fish import turn_references, axial_pose, encode_pose, motion_row
+from pack_fish import fish_views, motion_row
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
@@ -44,9 +44,11 @@ SPECIES_CATALOG = [
     ("panda-cory",    "PANDA",   "panda-cory.png",    120, 64, 10.3, SP_BOTTOM | SP_SURFACE_BREATHER,         4, 0x0D, 1.00, 1.08, 0.85,
      [(99, 43), (106, 43), (108, 43), (105, 43), (98, 43), (83, 44), (63, 43), (60, 44)]),
     # New high-beauty Freshwater Showcase species
-    ("discus",        "DISCUS",  "discus.png",        144, 108, 7.5, SP_CENTERPIECE | SP_CAN_BREED,           2, 0x0B, 0.56, 1.24, 0.65, None),
+    ("discus",        "DISCUS",  "discus.png",        144, 108, 7.5, SP_CENTERPIECE | SP_CAN_BREED,           2, 0x0B, 0.56, 1.24, 0.65,
+     [(118, 60), (126, 60), (129, 60), (126, 60), (118, 60), (116, 63), (91, 63), (72, 63)]),
     ("angelfish",     "ANGEL",   "angelfish.png",     144, 116, 6.2, SP_CENTERPIECE,                          1, 0x0B, 0.60, 1.26, 0.72, None),
-    ("betta",         "BETTA",   "betta.png",         148, 100, 8.2, SP_SURFACE_BREATHER | SP_CENTERPIECE,    0, 0x0B, 0.54, 1.18, 1.28, None),
+    ("betta",         "BETTA",   "betta.png",         148, 100, 8.2, SP_SURFACE_BREATHER | SP_CENTERPIECE,    0, 0x0B, 0.54, 1.18, 1.28,
+     [(122, 47), (131, 47), (134, 47), (131, 47), (122, 47), (116, 50), (102, 54), (77, 55)]),
     ("pleco",         "PLECO",   "pleco.png",         144, 78, 12.0, SP_BOTTOM | SP_GLASS_GRAZER,             4, 0x05, 0.72, 1.16, 0.70, None),
     # New Coral Reef Marine species
     ("clownfish",     "CLOWN",   "clownfish.png",     128, 72, 10.2, SP_MARINE | SP_ANEMONE_HOST | SP_CAN_BREED, 3, 0x0F, 0.84, 0.96, 1.18, None),
@@ -55,7 +57,8 @@ SPECIES_CATALOG = [
     ("anthias",       "ANTHIAS", "anthias.png",       128, 72,  8.4, SP_MARINE | SP_SCHOOLING,                1, 0x0B, 1.14, 0.88, 1.08, None),
     # Additional freshwater and reef species.
     ("electric-ram",  "RAM",     "electric-ram.png",  136, 86,  9.2, SP_CENTERPIECE | SP_CAN_BREED,           3, 0x0F, 0.78, 0.98, 0.96, None),
-    ("koi",           "KOI",     "koi.png",           152, 78, 11.4, SP_CENTERPIECE | SP_SURFACE_BREATHER,    1, 0x0F, 0.72, 1.24, 1.10, None),
+    ("koi",           "KOI",     "koi.png",           152, 78, 11.4, SP_CENTERPIECE | SP_SURFACE_BREATHER,    1, 0x0F, 0.72, 1.24, 1.10,
+     [(128, 44), (138, 44), (141, 44), (138, 44), (128, 44), (113, 49), (93, 49), (76, 50)]),
     ("moorish-idol",  "IDOL",    "moorish-idol.png",  148, 112, 6.4, SP_MARINE | SP_CENTERPIECE,              1, 0x0F, 0.68, 1.22, 0.78, None),
     ("mandarin",      "MANDARIN","mandarin.png",      128, 76,  9.6, SP_MARINE | SP_BOTTOM,                   4, 0x0D, 0.56, 0.92, 1.05, None),
 ]
@@ -244,29 +247,6 @@ def build_soft_depth_from_mask(mask_1bit: Image.Image, near_polygons=None):
     return depth
 
 
-def encode_pose_smooth(im: Image.Image, palette: Image.Image) -> bytes:
-    """Encode fish pose with zero-halo Floyd-Steinberg dithering for silky smooth 3D scale luster!"""
-    rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
-    alpha = rgba[:, :, 3]
-    box = Image.fromarray((alpha > 12).astype(np.uint8)).getbbox()
-    left, top, right, bottom = box
-    sub = rgba[top:bottom, left:right].copy()
-    sub_a = sub[:, :, 3]
-    # Fill transparent pixels with mean body RGB before dithering so dark transparent pixels NEVER bleed onto fin edges!
-    vis = sub_a > 64
-    if np.any(vis):
-        mean_rgb = sub[vis, :3].mean(axis=0).astype(np.uint8)
-        sub[~(sub_a > 12), :3] = mean_rgb
-    rgb_im = Image.fromarray(sub[:, :, :3], "RGB")
-    indices = np.asarray(rgb_im.quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG), dtype=np.uint8)
-    opacity = (sub_a.astype(np.uint16) * 15 + 127) // 255
-    a_flat = opacity.astype(np.uint8).ravel()
-    if len(a_flat) % 2:
-        a_flat = np.pad(a_flat, (0, 1))
-    packed_alpha = a_flat[::2] | (a_flat[1::2] << 4)
-    return bytes([left, top, right - left, bottom - top]) + indices.tobytes() + packed_alpha.tobytes()
-
-
 def pack_shan_cinemagraph(video_path: Path, patch_boxes, n_frames=14, fps_hz=8):
     """Extract seamless looping real-video cinemagraph patches into compact SHAN binary format.
 
@@ -387,97 +367,8 @@ def render_species_shl5(spec):
         width = max_w
         height = max(16, round(width / ratio))
 
-    tex = np.array(raw.resize((width * 4, height * 2), Image.Resampling.LANCZOS))
-    visible = tex[:, :, 3] > 60
-    raw_samples = tex[visible][:, :3].astype(np.float32)
-    # Build palette from shaded + softly-lit tonal range so 3D shading NEVER posterizes into blocky bright spots!
-    s_dark = np.clip(raw_samples * 0.86, 0, 255)
-    s_lit = np.clip(raw_samples * 1.07 + 7.0, 0, 255)
-    combined_samples = np.vstack([raw_samples, s_dark, s_lit]).astype(np.uint8)
-    if len(combined_samples) > 48000:
-        step = max(1, len(combined_samples) // 48000)
-        combined_samples = combined_samples[::step]
-    palette = Image.fromarray(combined_samples.reshape(-1, 1, 3)).quantize(256)
-    rgb = np.array(palette.getpalette()).reshape(-1, 3).astype(np.uint16)
-    lut = (rgb[:, 0] >> 3) << 11 | (rgb[:, 1] >> 2) << 5 | (rgb[:, 2] >> 3)
-    pal_bytes = np.pad(lut, (0, 256 - len(lut))).astype("<u2").tobytes()
-
-    # Check if this species has authored 6-view turning reference sheets in assets/fish-views/
-    ref_sheet = ASSETS / "fish-views" / png_name
-    refs = turn_references(source, width, height) if (ref_sheet.is_file() and tw == 120 and th == 64) else {}
-
-    u = np.linspace(0, 1, tex.shape[1])
-    x = (u - 0.5) * width
-    # Smooth volumetric body thickness profile (slender peduncle, fuller torso)
-    curve = girth * np.sin(np.pi * np.clip((u - 0.14) / 0.86, 0, 1)) ** 0.65
-    gx = (np.arange(tw * 2) + 0.5) / 2 - tw / 2
-    wave_amp = 7.4 * (width / 100.0) * flex
-
-    frames = []
-    # Clamp yaw to [-82°, +82°] when no axial sheet exists so pure front/rear still retain lush curved thickness
-    yaws = np.linspace(-np.pi / 2, np.pi / 2, ANGLES) if refs else np.linspace(-1.38, 1.38, ANGLES)
-
-    for index, yaw in enumerate(yaws):
-        for phase in np.arange(PHASES) * 2 * np.pi / PHASES:
-            if index in refs:
-                raw_frame = encode_pose_smooth(axial_pose(*refs[index], phase), palette)
-            else:
-                canvas = np.zeros((th * 2, tw * 2, 4), dtype=np.uint8)
-                # Graceful traveling body & fin undulation (stronger on flowing tail, calm on head)
-                wave = wave_amp * (1 - u) ** 1.75 * np.sin(phase - u * 4.4)
-                y_offset = th - height
-                for row, rgba in enumerate(tex):
-                    y_rel = (row - height) / 2.0
-                    ny = float(np.clip(y_rel / max(height * 0.48, 8.0), -0.82, 0.82))
-                    # Gentle vertical girth ellipse so tall fish (Discus/Angelfish/Idol) keep crisp sleek fins
-                    half_h_norm = max(girth * 1.75, height * 0.34)
-                    thick = curve * np.sqrt(max(0.0, 1.0 - ((y_rel - 1.5) / half_h_norm) ** 2))
-                    zbuf = np.full(tw * 2, -np.inf)
-                    dst = canvas[y_offset + row]
-                    for side in (-1, 1):
-                        z = wave + side * thick
-                        dz_dx = np.gradient(z, x)
-                        # Analytical 3D surface normal on curved body + flexing tail
-                        inv_n = 1.0 / np.sqrt(dz_dx * dz_dx + ny * ny + 1.0)
-                        nx = -dz_dx * side * inv_n
-                        n_y = ny * inv_n
-                        nz = side * inv_n
-                        # Rotate normal by yaw into camera/underwater light space
-                        wnx = nx * np.cos(yaw) - nz * np.sin(yaw)
-                        wnz = nx * np.sin(yaw) + nz * np.cos(yaw)
-                        # Broad, velvety soft underwater Lambertian + gentle broad satin sheen (zero blocky spec islands!)
-                        ndotl = np.clip(wnx * 0.14 - n_y * 0.72 + wnz * 0.68, 0.0, 1.0)
-                        shade = 0.86 + 0.19 * ndotl
-                        ndoth = np.clip(wnx * 0.08 - n_y * 0.42 + wnz * 0.90, 0.0, 1.0)
-                        spec = 7.5 * (ndoth ** 3.2)
-
-                        px = x * np.cos(yaw) - z * np.sin(yaw)
-                        depth = x * np.sin(yaw) + z * np.cos(yaw)
-                        extrema = np.nonzero(np.diff(np.sign(np.diff(px))))[0] + 1
-                        for part in np.split(np.arange(len(px)), extrema):
-                            if len(part) < 2:
-                                continue
-                            if px[part[0]] > px[part[-1]]:
-                                part = part[::-1]
-                            begin, end = np.searchsorted(gx, [px[part[0]], px[part[-1]]])
-                            if end <= begin:
-                                continue
-                            idxs = np.interp(gx[begin:end], px[part], part)
-                            near = np.rint(idxs).astype(int)
-                            values = rgba[near].astype(np.float32)
-                            zz = depth[near]
-                            valid = (values[:, 3] > 10) & (zz >= zbuf[begin:end])
-                            if np.any(valid):
-                                idx_v = near[valid]
-                                body_w = np.clip((values[valid, 3] - 120.0) / 135.0, 0.0, 1.0)[:, None]
-                                sh = 1.0 + (shade[idx_v, None] - 1.0) * body_w
-                                sp_add = spec[idx_v, None] * body_w
-                                values[valid, :3] = np.clip(values[valid, :3] * sh + sp_add, 0, 255)
-                                dst[begin:end][valid] = values[valid].astype(np.uint8)
-                                zbuf[begin:end][valid] = zz[valid]
-                im = Image.fromarray(canvas, "RGBA").resize((tw, th), Image.Resampling.LANCZOS)
-                raw_frame = encode_pose_smooth(im, palette)
-            frames.append(raw_frame[:4] + motion_row(raw_frame) + raw_frame[4:])
+    pal_bytes, poses, yaws = fish_views(source, (tw, th), width, height, girth, 7.4 * width / 100 * flex)
+    frames = [pose[:4] + motion_row(pose) + pose[4:] for pose in poses]
 
     # Compute lip landmarks for angles 3..10 if not explicitly supplied
     if explicit_lips is not None:
