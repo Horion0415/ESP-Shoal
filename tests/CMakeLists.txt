@@ -29,6 +29,7 @@ set_tests_properties(water_current PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT
 find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME studio_export COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_export.py")
+    add_test(NAME studio_usb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/studio_usb.py")
 endif()
 
 add_executable(fin_motion_test fin_motion.c)

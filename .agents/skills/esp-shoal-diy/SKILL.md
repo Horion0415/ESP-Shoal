@@ -26,3 +26,5 @@ python3 simulator/run.py --port 0 --seed 42 --scenario simulator/scenarios/feedi
 Inspect the screenshots for the intended change. The bundled scenario asserts canvas visibility. For a pack elsewhere, add `--assets-dir PATH` to the Studio command.
 
 **Export SD Pack** writes `pack.bin` directly inside the destination. Select a new or empty `shoal` directory at the card root, or leave the field blank for a local export. The card should contain `/shoal/pack.bin`. Studio keeps personal saves out of artwork exports. For native code changes on a device, follow the [porting guide](../../../docs/porting.md).
+
+Connect the USB serial port in **SD / DIY**. Tap the board’s habitat selector and check that Studio switches too. After editing the scene, use **Push GSP layout**, wait for activation and repeat the touch check. [USB workflow](../../../README.md#connect-a-board)

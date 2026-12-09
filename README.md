@@ -16,6 +16,12 @@ python3 simulator/run.py
 
 Click the water to feed the fish, drag to lure them, or switch to **Knock** and tap near a plant. Use the workbench to change habitats, compose a school or track an individual fish.
 
+### Connect a board
+
+Install `pyserial` in the Python environment running Studio. In **SD / DIY → USB**, refresh the ports and connect the board, or launch with `python3 simulator/run.py --device PORT`. A tap or drag on the physical panel is replayed in Studio. Start both aquariums with the same habitat and controls for matching interactions. Older aquarium firmware forwards taps only.
+
+**Push GSP layout** compiles your scene and sends it over USB into board memory. Edit [the aquarium scene](scenes/aquarium.json), or pass `--layout FILE`. Keep the `habitat` draw canvas at its original bounds. Studio shows when the board activates the layout. Restarting restores the built-in scene. Use **Export SD Pack** to install fish and habitat artwork separately.
+
 ## Make it yours
 
 - **Artwork and behavior.** Edit a fish or habitat, rebuild the pack and preview it in Studio. [Asset guide](assets/README.md)
