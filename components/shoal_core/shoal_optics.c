@@ -239,7 +239,11 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
     float y_norm = clampf(y * (1.0f / 600.0f), 0.0f, 1.0f);
     float v_light = 1.09f - 0.25f * y_norm * (optics->sun_power * (1.0f / 255.0f));
 
+    // Light reaches the viewer through less water when a fish approaches the glass.
+    float front_light = fish ? (1.f - d) * (1.f - light->night_factor / 255.f) : 0.f;
+    v_light *= 1.f + 0.10f * front_light;
     float min_veil = optics->is_marine ? 0.115f : (optics->fog_strength > 165 ? 0.155f : 0.105f);
+    min_veil *= 1.f - 0.55f * front_light;
     float fog_base = d * d * 0.45f + d * 0.55f;
     float fog_amt = clampf(min_veil + fog_base * (optics->fog_strength * (1.0f / 255.0f)) * 0.48f, 0.0f, 0.60f);
     float red_abs = 1.0f - d * (optics->is_marine ? 0.25f : 0.15f);
@@ -256,7 +260,7 @@ static void bake_palette(const uint16_t *raw_pal, uint16_t *lit_pal, int count,
     int fog_w = ((int)(fog_amt * 256.0f + 0.5f) * 5) / 8;
     int desat = 6 + (int)(d * 22.0f);
     int backdrop_luma = (env_rgb[0] + 2 * env_rgb[1] + env_rgb[2]) / 4;
-    int daylight_fill = 166 - (light->night_factor * 3) / 5;
+    int daylight_fill = 166 - (light->night_factor * 3) / 5 + (int)(64.f * front_light);
     if (!fish) {
         // Habitat sprites are pre-tinted. Over pale sand they need less fill light.
         int headroom = 255 - backdrop_luma;
