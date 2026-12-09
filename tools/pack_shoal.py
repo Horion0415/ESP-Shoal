@@ -8,7 +8,7 @@ import struct
 import numpy as np
 from PIL import Image, ImageFilter
 
-from pack_habitat import pack as pack_rgb565, planted_tank, foreground, RIVER_ROCKS, BLACKWATER_LEAVES
+from pack_habitat import planted_tank, foreground, RIVER_ROCKS, BLACKWATER_LEAVES
 from pack_fish import fish_views, motion_row
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,58 +189,18 @@ def pack_shly_layer(im: Image.Image, z_plane: int) -> bytes:
     return header + offsets_bytes + bytes(stream)
 
 
-def reef_occluder_and_depth(plate: Image.Image):
-    """Build multi-layer soft-feathered depth occlusion for Coral Reef left & right reef bommies."""
-    arr = np.asarray(plate, dtype=np.float32)
-    h, w, _ = arr.shape
-    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-
-    # Left and right coral reef rock formations (leave open turquoise water & central sand canyon clear!)
-    yy, xx = np.mgrid[0:h, 0:w]
-    # Coral pixels have distinct chromatic warmth/purple/green OR dark textured reef rock vs bright cyan water/white sand
-    is_water = (b > r * 1.18) & (g > r * 1.08) & (b > 90) & (yy < 400)
-    is_white_sand = (r > 145) & (g > 155) & (b > 140) & (xx > 220) & (xx < 780) & (yy > 340)
-    left_zone = (xx < 350) & (yy > 70)
-    right_zone = (xx > 660) & (yy > 50)
-    near_left = (xx < 275) & (yy > 340)
-    near_right = (xx > 715) & (yy > 320)
-
-    mid_reef = (left_zone | right_zone) & (~is_water) & (~is_white_sand)
-    near_reef = (near_left | near_right) & (~is_water) & (~is_white_sand)
-
-    # Smooth morphological cleanup & soft anti-aliased edge feathering
-    mid_img = Image.fromarray((mid_reef * 255).astype(np.uint8), "L")
-    mid_img = mid_img.filter(ImageFilter.MedianFilter(3))
-    mid_soft = np.asarray(mid_img.filter(ImageFilter.GaussianBlur(1.4)), dtype=np.float32) / 255.0
-
-    near_img = Image.fromarray((near_reef * 255).astype(np.uint8), "L")
-    near_img = near_img.filter(ImageFilter.MedianFilter(3))
-    near_soft = np.asarray(near_img.filter(ImageFilter.GaussianBlur(1.4)), dtype=np.float32) / 255.0
-
-    depth = np.zeros((h, w), dtype=np.uint8)
-    # Layer 7 (z ~ 0) for mid coral formations, Layer 12 (z ~ +88) for near foreground coral/anemones
-    mid_a = np.rint(mid_soft * 15).astype(np.uint8)
-    near_a = np.rint(near_soft * 15).astype(np.uint8)
-    depth[mid_a > 0] = (7 << 4) | mid_a[mid_a > 0]
-    depth[near_a > 0] = (12 << 4) | near_a[near_a > 0]
-
-    mask_1bit = Image.fromarray(((mid_soft > 0.5) | (near_soft > 0.5)).astype(np.uint8) * 255, "L").convert("1")
-    return mask_1bit, depth
-
-
 def _feather_mask(mask, radius):
     pixels = (mask * 255).astype(np.uint8)
     blurred = Image.fromarray(pixels).filter(ImageFilter.GaussianBlur(radius))
     return np.asarray(blurred, dtype=np.float32) / 255.0
 
 
-def build_4tier_depth(spec_id: str, plate: Image.Image, base_mask: Image.Image):
-    """Pack layer and edge coverage into the high and low nibbles of each pixel."""
+def habitat_maps(spec_id: str, plate: Image.Image):
+    """Build the foreground mask and the packed layer/coverage depth map."""
     arr = np.asarray(plate.convert("RGB"), dtype=np.float32)
     h, w, _ = arr.shape
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     yy, xx = np.mgrid[0:h, 0:w]
-    base = np.asarray(base_mask.convert("L"), dtype=np.uint8)
     depth = np.zeros((h, w), dtype=np.uint8)
 
     def paint_tier(mask_bool: np.ndarray, layer_idx: int, blur_r=1.35):
@@ -250,25 +210,32 @@ def build_4tier_depth(spec_id: str, plate: Image.Image, base_mask: Image.Image):
         depth[covered] = (layer_idx << 4) | a[covered]
 
     if spec_id == "wood":
+        mask = planted_tank(plate)
+        for point in [(438, 518), (1006, 454)]:
+            mask.putpixel(point, 0)
+        wood = np.asarray(mask)
         far_stems = (((xx < 310) & (yy > 65) & (yy < 450)) | ((xx > 720) & (yy > 40) & (yy < 360))) & (g > b + 6) & (g > 35)
         paint_tier(far_stems, 3, blur_r=1.5)
-        paint_tier(base > 128, 6, blur_r=1.3)
-        main_wood = (base > 128) & (xx > 405) & (xx < 945) & (yy > 155) & (yy < 485)
+        paint_tier(wood, 6, blur_r=1.3)
+        main_wood = wood & (xx > 405) & (xx < 945) & (yy > 155) & (yy < 485)
         paint_tier(main_wood, 9, blur_r=1.3)
-        front_fern = (base > 128) & (xx > 755) & (yy > 365)
+        front_fern = wood & (xx > 755) & (yy > 365)
         front_left = (xx < 275) & (yy > 410) & (g > b + 8) & (r < 140)
         paint_tier(front_fern | front_left, 13, blur_r=1.4)
     elif spec_id == "river":
+        mask = foreground(RIVER_ROCKS)
         far_ridge = (xx > 395) & (xx < 640) & (yy > 275) & (yy < 445) & ((r + g + b) < 520)
         paint_tier(far_ridge, 4, blur_r=1.4)
-        paint_tier(base > 128, 8, blur_r=1.3)
+        paint_tier(np.asarray(mask), 8, blur_r=1.3)
         near_m = np.asarray(foreground(RIVER_ROCKS[1:]))
         right_grass = (xx > 835) & (yy > 135) & (yy < 480) & (g > r + 4) & (b < g + 25)
         paint_tier(near_m | right_grass, 12, blur_r=1.35)
     elif spec_id == "blackwater":
+        mask = foreground(BLACKWATER_LEAVES)
+        mask.putpixel((773, 484), 0)
         rear_roots = (xx > 815) & (yy > 30) & (yy < 440) & (r > b + 28) & (r > 52)
         paint_tier(rear_roots, 4, blur_r=1.1)
-        paint_tier(base > 128, 8, blur_r=1.3)
+        paint_tier(np.asarray(mask), 8, blur_r=1.3)
         paint_tier(np.asarray(foreground(BLACKWATER_LEAVES[1:])), 13, blur_r=1.35)
     else:
         is_water = (b > r * 1.18) & (g > r * 1.08) & (b > 90) & (yy < 400)
@@ -278,10 +245,13 @@ def build_4tier_depth(spec_id: str, plate: Image.Image, base_mask: Image.Image):
                             ((xx > 585) & (xx < 765) & (yy > 235) & (yy < 465)))
         paint_tier(mid_wall, 4, blur_r=1.4)
         main_reef = solid & (((xx < 350) & (yy > 70)) | ((xx > 660) & (yy > 50)))
+        silhouette = Image.fromarray(main_reef.astype(np.uint8) * 255)
+        silhouette = silhouette.filter(ImageFilter.MedianFilter(3)).filter(ImageFilter.GaussianBlur(1.4))
+        mask = silhouette.point(lambda value: 255 if value > 127 else 0, mode="1")
         paint_tier(main_reef, 8, blur_r=1.35)
         near_reef = solid & (((xx < 275) & (yy > 345)) | ((xx > 715) & (yy > 325)))
         paint_tier(near_reef, 13, blur_r=1.35)
-    return depth
+    return mask, depth
 
 
 def apply_far_dof_bokeh(plate: Image.Image, depth: np.ndarray, spec: dict = None,
@@ -614,19 +584,7 @@ def main():
             if plate.size != (W_PLATE, H_PLATE):
                 parser.error(f"expected {W_PLATE}x{H_PLATE} for {spec['id']}")
 
-            if spec["id"] == "wood":
-                mask = planted_tank(plate)
-                for pt in [(438, 518), (1006, 454)]:
-                    mask.putpixel(pt, 0)
-            elif spec["id"] == "river":
-                mask = foreground(RIVER_ROCKS)
-            elif spec["id"] == "blackwater":
-                mask = foreground(BLACKWATER_LEAVES)
-                mask.putpixel((773, 484), 0)
-            else:
-                mask, _ = reef_occluder_and_depth(plate)
-
-            depth = build_4tier_depth(spec["id"], plate, mask)
+            mask, depth = habitat_maps(spec["id"], plate)
             graded = apply_far_dof_bokeh(plate, depth, spec, patches)
             (hdir / "plate.rgb565").write_bytes(pack_rgb565_any(graded))
             (hdir / "mask.bin").write_bytes(mask.tobytes())
