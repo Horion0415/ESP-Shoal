@@ -69,4 +69,12 @@ menu "ESP-Shoal"
             The panel scans 1344 x 635 clock periods per frame. The S31
             triple-buffered path uses 36 MHz to leave bandwidth for full
             scene changes.
+    config SHOAL_ROTATE_180
+        bool "Rotate display and touch 180 degrees"
+        depends on !SHOAL_P4_KDP && !SHOAL_PRESENT_DIRECT
+        default y if IDF_TARGET_ESP32S31
+        default n
+        help
+            Flip the 1024 x 600 panel and GT911 touch coordinates 180 degrees
+            through the presenter's async partition worker.
 endmenu

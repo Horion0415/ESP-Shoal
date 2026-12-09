@@ -55,6 +55,7 @@ esp_err_t shoal_touch_init(esp_lcd_touch_handle_t *out)
             .x_max = 1023, .y_max = 599,
             // The S31 reset also drives the LCD; it has already been pulsed.
             .rst_gpio_num = GPIO_NUM_NC, .int_gpio_num = GPIO_NUM_NC,
+            // Keep GT911 in physical panel coordinates; esp_gsp_esp_lcd maps touch via display.hw.rotation!
 #if CONFIG_IDF_TARGET_ESP32P4
             .flags = {.mirror_x = true, .mirror_y = true},
 #endif
