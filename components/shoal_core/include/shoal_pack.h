@@ -40,7 +40,7 @@ typedef struct {
     ShoalPackSpeciesEntry species_entries[SHOAL_MAX_SPECIES];
     ShoalPackStockEntry stocks[SHOAL_MAX_STOCKS];
     ShoalHabitatSpec habitat_specs[SHOAL_MAX_SCENES];
-    uint8_t occ_tiles[SHOAL_MAX_SCENES][160]; // 16x10 coarse occlusion max-layer tiles per scene
+    uint8_t *occ_tiles[SHOAL_MAX_SCENES];
     uint16_t *lit_buffer; // Shared active circadian-graded 1024x600 RGB565 plate
     int lit_scene;
     int lit_cam_ox;
