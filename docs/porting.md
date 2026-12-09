@@ -18,7 +18,7 @@ For S31, use `idf.py --preview set-target esp32s31` and `idf.py --preview build 
 
 Place the 800 × 1280 panel on its side. The presenter rotates 90°. The complete aquarium fits the 1280 × 800 display at 1.25× scale, with 25-pixel margins above and below. Touch and dirty regions use the same transform.
 
-Start with a fresh KDP configuration. Replace `PORT` with the board's serial port. After flashing, close any serial monitor and install the full pack on the onboard eMMC.
+Start with a fresh KDP configuration. Replace `PORT` with the board's serial port. After flashing, close any serial monitor and install the full pack on the onboard eMMC. The KDP profile uses 4-bit SDR at 20 MHz.
 
 ```sh
 idf.py -B build-kdp -D IDF_TARGET=esp32p4 -D SDKCONFIG="$PWD/build-kdp/sdkconfig" \

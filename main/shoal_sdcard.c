@@ -47,7 +47,7 @@ esp_err_t shoal_sdcard_mount(void)
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
-    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED; // 40 MHz 4-bit SDMMC
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
 
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4;
@@ -61,12 +61,13 @@ esp_err_t shoal_sdcard_mount(void)
     ESP_RETURN_ON_ERROR(gpio_config(&pins), TAG, "storage select pins");
 #if CONFIG_SHOAL_KDP_EMMC
     const int emmc = 1;
-    slot.width = 8;
+    // Eight-bit transfers on the KDP can read the FAT but fail block writes.
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    host.flags &= ~SDMMC_HOST_FLAG_DDR;
 #else
     const int emmc = 0;
 #endif
-    host.flags &= ~(SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT);
-    host.flags |= emmc ? SDMMC_HOST_FLAG_8BIT : SDMMC_HOST_FLAG_4BIT;
+    host.flags = (host.flags & ~(SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_8BIT)) | SDMMC_HOST_FLAG_4BIT;
     ESP_RETURN_ON_ERROR(gpio_set_level(5, emmc), TAG, "storage select");
     ESP_RETURN_ON_ERROR(gpio_set_level(49, emmc), TAG, "eMMC reset");
     slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
@@ -77,7 +78,8 @@ esp_err_t shoal_sdcard_mount(void)
     sd_pwr_ctrl_ldo_config_t ldo_cfg = {.ldo_chan_id = 4};
     ESP_RETURN_ON_ERROR(sd_pwr_ctrl_new_on_chip_ldo(&ldo_cfg, &s_pwr_ctrl), TAG, "SD LDO4 init");
     host.pwr_ctrl_handle = s_pwr_ctrl;
-    ESP_LOGI(TAG, "mounting P4 SDMMC %d-bit (Slot 0 IO MUX, LDO4, 40MHz)", slot.width);
+    ESP_LOGI(TAG, "mounting P4 SDMMC %d-bit (Slot 0 IO MUX, LDO4, %d MHz max)",
+             slot.width, host.max_freq_khz / 1000);
 #elif CONFIG_IDF_TARGET_ESP32S31
     // S31 HMI Series: GPIO39 active-LOW enables SD card power (already configured LOW by shoal_display).
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_39, 0), TAG, "S31 SD power on");
@@ -102,8 +104,8 @@ esp_err_t shoal_sdcard_mount(void)
     esp_err_t ret = esp_vfs_fat_sdmmc_mount(SHOAL_SD_MOUNT_POINT, &host, &slot, &mount_cfg, &s_card);
 #if CONFIG_IDF_TARGET_ESP32P4
     if (ret != ESP_OK && s_pwr_ctrl) {
-        // Warm reset mid-transfer can stall the card; release LDO4 for 300ms and retry at 20MHz!
-        ESP_LOGW(TAG, "SD mount attempt 1 failed (%s); full LDO4 reset + 20MHz retry...", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "SDMMC mount failed (%s); cycling LDO4 and retrying at %d MHz max",
+                 esp_err_to_name(ret), SDMMC_FREQ_DEFAULT / 1000);
         sd_pwr_ctrl_del_on_chip_ldo(s_pwr_ctrl);
         s_pwr_ctrl = NULL;
         vTaskDelay(pdMS_TO_TICKS(300));
