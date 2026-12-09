@@ -97,7 +97,7 @@
       "file": "species/angelfish.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 954020
+      "bytes": 978580
     },
     {
       "id": "betta",
@@ -113,7 +113,7 @@
       "file": "species/pleco.sh5",
       "marine": false,
       "bottom": true,
-      "bytes": 725572
+      "bytes": 737697
     },
     {
       "id": "clownfish",
@@ -121,7 +121,7 @@
       "file": "species/clownfish.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 608605
+      "bytes": 616181
     },
     {
       "id": "blue-tang",
@@ -129,7 +129,7 @@
       "file": "species/blue-tang.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 804854
+      "bytes": 800036
     },
     {
       "id": "yellow-tang",
@@ -137,7 +137,7 @@
       "file": "species/yellow-tang.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 824406
+      "bytes": 829559
     },
     {
       "id": "anthias",
@@ -153,7 +153,7 @@
       "file": "species/electric-ram.sh5",
       "marine": false,
       "bottom": false,
-      "bytes": 742125
+      "bytes": 756378
     },
     {
       "id": "koi",
@@ -169,7 +169,7 @@
       "file": "species/moorish-idol.sh5",
       "marine": true,
       "bottom": false,
-      "bytes": 1083082
+      "bytes": 1093323
     },
     {
       "id": "mandarin",
