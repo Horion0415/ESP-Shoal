@@ -920,7 +920,8 @@ static void move_fish(Shoal *s, unsigned i, float dt, bool has_food, bool night)
     float wall_l = s->diorama_3d ? 105.f : 80.f;
     float wall_r = s->diorama_3d ? 919.f : 945.f;
     dx += limit((wall_l - f->x) / 48, 0, 2) - limit((f->x - wall_r) / 48, 0, 2);
-    dz += limit((-100 - f->z) / 32, 0, 2) - limit((f->z - 100) / 32, 0, 2);
+    // Allow full front-to-back 3D Z traversal (-132..+132) so pinhole depth zoom & 4-tier occlusion shine!
+    dz += limit((-132 - f->z) / 28, 0, 2) - limit((f->z - 132) / 28, 0, 2);
 
     float turn = 0.f;
     if (!f->holding && dx * dx + dz * dz > .025f)
@@ -1033,7 +1034,7 @@ void shoal_step(Shoal *s, float dt)
     if (s->time > s->next_school_goal) {
         s->school_x = s->school_x > 512 ? 160 + random_unit(s) * 200 : 660 + random_unit(s) * 205;
         s->school_y = 138 + random_unit(s) * 180;
-        s->school_z = (random_unit(s) - .5f) * 205;
+        s->school_z = (random_unit(s) - .5f) * 255.f;
         s->next_school_goal = s->time + 7 + random_unit(s) * 6;
     }
     for (int sp = 0; sp < s->species_count && sp < SHOAL_MAX_SPECIES; ++sp) {
@@ -1041,7 +1042,7 @@ void shoal_step(Shoal *s, float dt)
             s->group_x[sp] = s->group_x[sp] > 512.f ? 140.f + random_unit(s) * 250.f
                                                     : 610.f + random_unit(s) * 250.f;
             s->group_y[sp] = preferred_y_for_species(s, sp);
-            s->group_z[sp] = (random_unit(s) - .5f) * 200.f;
+            s->group_z[sp] = (random_unit(s) - .5f) * 255.f;
             s->group_next_goal[sp] = s->time + 6.0 + random_unit(s) * 7.0;
         }
     }

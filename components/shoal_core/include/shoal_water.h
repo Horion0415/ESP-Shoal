@@ -11,3 +11,5 @@ void shoal_water_step_current(Shoal *world, float dt);
 void shoal_water_draw(const Shoal *world, const ShoalBackdrop *background, uint16_t *pixels,
                       int stride, int x, int y, int w, int h);
 void shoal_water_footprints(const Shoal *world, ShoalFootprint out[SHOAL_WATER_PATCHES]);
+int shoal_water_anim_skip_top_rows(const ShoalBackdrop *background, int x, int y, int w, int h);
+void shoal_water_invalidate(void);

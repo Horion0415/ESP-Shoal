@@ -304,7 +304,7 @@ int main(int argc, char **argv)
     ShoalFish tracked = {.x = 512.f, .y = 300.f, .z = 100.f};
     int sx, sy;
     shoal_fish_screen_position(&world, &tracked, &sx, &sy);
-    CHECK(sx == 469 && sy == 308);
+    CHECK(sx == 469 && sy == 312);
     check_save(&pack, &world, &cfg);
     shoal_pack_close(&pack);
     CHECK(live_allocations == 0);
