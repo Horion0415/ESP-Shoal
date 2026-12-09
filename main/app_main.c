@@ -297,20 +297,22 @@ static void handle_sdstat(const char *rel)
         console_write_str(errno == ENOENT ? "SDSTAT MISSING\n" : "SDSTAT ERR\n");
         return;
     }
-    uint8_t *buf = board_alloc(8192, false);
+    uint8_t *buf = board_alloc(4096, false);
     if (!buf) {
         fclose(f);
         console_write_str("SDSTAT ERR\n");
         return;
     }
+    assets_suspended = true;
     size_t total = 0, r;
     uint32_t crc = 0;
-    while ((r = fread(buf, 1, 8192, f)) > 0) {
+    while ((r = fread(buf, 1, 4096, f)) > 0) {
         crc = esp_crc32_le(crc, buf, r);
         total += r;
     }
     bool failed = ferror(f);
     fclose(f);
+    assets_suspended = false;
     board_free(buf);
     if (failed) {
         console_write_str("SDSTAT ERR\n");
