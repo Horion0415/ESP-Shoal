@@ -2,6 +2,12 @@
 #include "shoal.h"
 #include "shoal_damage.h"
 #include "shoal_display.h"
+#if CONFIG_SHOAL_P4_KDP
+#include "shoal_wide_view.h"
+#define CANVAS_PIXELS (SHOAL_WIDE_WIDTH * SHOAL_WIDE_HEIGHT)
+#else
+#define CANVAS_PIXELS (SHOAL_WIDTH * SHOAL_HEIGHT)
+#endif
 #include "shoal_pack.h"
 #include "shoal_sdcard.h"
 #define GSP_BUNDLE_ENABLE_RAW_IDS
@@ -651,7 +657,7 @@ static void measure_present(esp_gsp_handle_t ui, int64_t now, unsigned advanced,
              (draws - previous_draw) / (1000.0 * frames), (ticks - previous_tick) / (1000.0 * frames),
              (busy - previous_busy) / (1000.0 * frames), (raster - previous_raster) / (1000.0 * frames),
              (submit - previous_submit) / (1000.0 * frames), (calls - previous_calls) / (double)frames,
-             (pixels - previous_pixels) * 100.0 / (frames * (double)SHOAL_WIDTH * SHOAL_HEIGHT));
+             (pixels - previous_pixels) * 100.0 / (frames * (double)CANVAS_PIXELS));
     previous_busy = busy;
     previous_raster = raster;
     previous_submit = submit;
@@ -669,8 +675,13 @@ static void draw(const esp_gsp_canvas_surface_t *surface, void *ctx)
     if (assets_suspended || surface->pixel_format != ESP_GSP_CANVAS_PIXEL_RGB565)
         return;
     int64_t start = esp_timer_get_time();
+#if CONFIG_SHOAL_P4_KDP
+    ShoalRect tile = {surface->x, surface->y, surface->width, surface->height};
+    shoal_wide_draw(&world, active_assets(), surface->pixels, (int)(surface->stride_bytes / 2), tile);
+#else
     shoal_render(&world, active_assets(), surface->pixels, (int)(surface->stride_bytes / 2),
                  surface->x, surface->y, surface->width, surface->height);
+#endif
     uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
     portENTER_CRITICAL(&stats_lock);
     draw_us += elapsed;
@@ -734,8 +745,11 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
     ShoalRect changed[SHOAL_DAMAGE_MAX];
     unsigned count = shoal_damage_update(&damage, &world, active_assets(), changed);
     for (unsigned i = 0; i < count; i++) {
-        const ShoalRect *r = &changed[i];
-        gsp_rect_t dirty = {.x1 = r->x, .y1 = r->y, .x2 = r->x + r->w, .y2 = r->y + r->h};
+        ShoalRect r = changed[i];
+#if CONFIG_SHOAL_P4_KDP
+        r = shoal_wide_dirty(r);
+#endif
+        gsp_rect_t dirty = {.x1 = r.x, .y1 = r.y, .x2 = r.x + r.w, .y2 = r.y + r.h};
         ESP_ERROR_CHECK(esp_gsp_canvas_invalidate_dirty(ui, GSP_AQUARIUM_BIND_HABITAT, dirty));
     }
 #endif
@@ -743,18 +757,24 @@ static void tick(esp_gsp_handle_t ui, void *ctx)
 
 static void on_pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool pressed, void *ctx)
 {
-    static bool was_pressed, dragging;
+    static bool was_pressed, tracking, dragging;
     static int32_t down_x, down_y;
     static int64_t down_us;
     if (assets_suspended)
         return;
     int64_t now = esp_timer_get_time();
-    if (pressed && !was_pressed && x >= 0 && x < SHOAL_WIDTH && y >= 0 && y < SHOAL_HEIGHT) {
+#if CONFIG_SHOAL_P4_KDP
+    bool inside = shoal_wide_pointer(&x, &y);
+#else
+    bool inside = x >= 0 && x < SHOAL_WIDTH && y >= 0 && y < SHOAL_HEIGHT;
+#endif
+    if (pressed && !was_pressed) {
+        tracking = inside;
         down_x = x;
         down_y = y;
         down_us = now;
         dragging = false;
-    } else if (pressed && was_pressed) {
+    } else if (tracking && pressed && was_pressed) {
         int32_t dx = x - down_x, dy = y - down_y;
         if (!dragging && y > 48 && (dx * dx + dy * dy >= 18 * 18 || now - down_us > 220000)) {
             dragging = true;
@@ -762,7 +782,8 @@ static void on_pointer(esp_gsp_handle_t ui, int32_t x, int32_t y, bool pressed, 
         } else if (dragging) {
             shoal_pointer_lure(&world, x, y, true);
         }
-    } else if (!pressed && was_pressed) {
+    } else if (tracking && !pressed && was_pressed) {
+        tracking = false;
         if (dragging) {
             shoal_pointer_lure(&world, x, y, false);
             dragging = false;

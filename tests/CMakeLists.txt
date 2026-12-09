@@ -40,3 +40,7 @@ add_executable(bubble_surface_test bubble_surface.c)
 target_link_libraries(bubble_surface_test PRIVATE shoal_core)
 add_test(NAME bubble_surface COMMAND bubble_surface_test)
 set_tests_properties(bubble_surface PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+add_executable(wide_view_test wide_view.c ../main/shoal_wide_view.c)
+target_include_directories(wide_view_test PRIVATE ../components/shoal_core/include)
+add_test(NAME wide_view COMMAND wide_view_test)

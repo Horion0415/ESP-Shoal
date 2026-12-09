@@ -11,7 +11,12 @@
 #include "sdkconfig.h"
 
 #if CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_SHOAL_P4_KDP
+#include "driver/gpio.h"
+#include "shoal_jd9365_init.h"
+#else
 #include "esp_lcd_ek79007.h"
+#endif
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_ldo_regulator.h"
 #elif CONFIG_IDF_TARGET_ESP32S31
@@ -19,7 +24,11 @@
 #include "esp_lcd_panel_rgb.h"
 #endif
 
+#if CONFIG_SHOAL_P4_KDP
+enum { LCD_POWER = 22, BACKLIGHT = 23 };
+#else
 enum { WIDTH = 1024, HEIGHT = 600 };
+#endif
 #if CONFIG_SHOAL_PRESENT_PARTIAL
 enum { PANEL_FBS = 3 };
 #else
@@ -36,10 +45,34 @@ static esp_err_t create_panel(void)
 {
     const esp_ldo_channel_config_t ldo = {.chan_id = 3, .voltage_mv = 2500};
     ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&ldo, &phy), TAG, "DSI PHY supply");
+#if CONFIG_SHOAL_P4_KDP
+    const gpio_config_t supply = {.mode = GPIO_MODE_OUTPUT, .pin_bit_mask = (1ULL << LCD_POWER) | (1ULL << BACKLIGHT)};
+    ESP_RETURN_ON_ERROR(gpio_config(&supply), TAG, "LCD supply pins");
+    ESP_RETURN_ON_ERROR(gpio_set_level(BACKLIGHT, 0), TAG, "backlight off");
+    ESP_RETURN_ON_ERROR(gpio_set_level(LCD_POWER, 1), TAG, "LCD power");
+    esp_lcd_dsi_bus_config_t dsi = JD9365_PANEL_BUS_DSI_2CH_CONFIG();
+    dsi.lane_bit_rate_mbps = 1300;
+    const esp_lcd_dbi_io_config_t dbi = JD9365_PANEL_IO_DBI_CONFIG();
+#else
     const esp_lcd_dsi_bus_config_t dsi = EK79007_PANEL_BUS_DSI_2CH_CONFIG();
-    ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&dsi, &bus), TAG, "DSI bus");
     const esp_lcd_dbi_io_config_t dbi = EK79007_PANEL_IO_DBI_CONFIG();
+#endif
+    ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&dsi, &bus), TAG, "DSI bus");
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi, &io), TAG, "DBI commands");
+#if CONFIG_SHOAL_P4_KDP
+    esp_lcd_dpi_panel_config_t dpi = JD9365_800_1280_PANEL_60HZ_DPI_CONFIG_CF(LCD_COLOR_FMT_RGB565);
+    dpi.dpi_clock_freq_mhz = 70;
+    dpi.num_fbs = PANEL_FBS;
+    const jd9365_vendor_config_t vendor = {
+        .init_cmds = kdp_panel_init, .init_cmds_size = sizeof(kdp_panel_init) / sizeof(kdp_panel_init[0]),
+        .mipi_config = {.dsi_bus = bus, .dpi_config = &dpi, .lane_num = 2},
+    };
+    const esp_lcd_panel_dev_config_t dev = {
+        .reset_gpio_num = 6, .flags.reset_active_high = true, .bits_per_pixel = 16,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB, .vendor_config = (void *)&vendor,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_jd9365(io, &dev, &panel), TAG, "JD9365");
+#else
     const esp_lcd_dpi_panel_config_t dpi = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT, .dpi_clock_freq_mhz = 52,
         .in_color_format = LCD_COLOR_FMT_RGB565, .num_fbs = PANEL_FBS,
@@ -55,8 +88,14 @@ static esp_err_t create_panel(void)
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB, .vendor_config = (void *)&vendor,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ek79007(io, &dev, &panel), TAG, "EK79007");
+#endif
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel), TAG, "reset panel");
-    return esp_lcd_panel_init(panel);
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), TAG, "init panel");
+#if CONFIG_SHOAL_P4_KDP
+    return gpio_set_level(BACKLIGHT, 1);
+#else
+    return ESP_OK;
+#endif
 }
 #else
 static uint32_t vsync_count;
@@ -147,6 +186,10 @@ esp_err_t shoal_display_init(esp_gsp_esp_lcd_config_t *out)
             esp_lcd_del_dsi_bus(bus);
             bus = NULL;
         }
+#if CONFIG_SHOAL_P4_KDP
+        gpio_set_level(BACKLIGHT, 0);
+        gpio_set_level(LCD_POWER, 0);
+#endif
         if (phy) {
             esp_ldo_release_channel(phy);
             phy = NULL;
@@ -157,6 +200,9 @@ esp_err_t shoal_display_init(esp_gsp_esp_lcd_config_t *out)
     out->display = (esp_display_present_target_config_t){
         .hw = {
             .panel = panel,
+#if CONFIG_SHOAL_P4_KDP
+            .rotation = ESP_DISPLAY_PRESENT_ROTATE_90,
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
             .panel_type = ESP_DISPLAY_PRESENT_PANEL_MIPI_DSI,
 #else

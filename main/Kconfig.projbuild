@@ -1,4 +1,17 @@
 menu "ESP-Shoal"
+    config SHOAL_P4_KDP
+        bool "KDP JD9365 800 x 1280 panel (landscape)"
+        depends on IDF_TARGET_ESP32P4
+        help
+            Use the KDP display, touch and storage wiring and rotate the panel
+            to a 1280 x 800 landscape canvas.
+    config SHOAL_KDP_EMMC
+        bool "Use onboard eMMC for the aquarium pack"
+        depends on SHOAL_P4_KDP
+        default y
+        help
+            The KDP storage bus is shared. Disable to select its microSD slot.
+            Both media use the same /sdcard/shoal directory.
     choice SHOAL_ASSET_SOURCE
         prompt "Aquarium asset storage"
         default SHOAL_ASSETS_SDCARD
@@ -41,6 +54,7 @@ menu "ESP-Shoal"
             bool "Triple-buffered partition rendering"
         config SHOAL_PRESENT_DIRECT
             bool "Double-buffered dirty-area rendering"
+            depends on !SHOAL_P4_KDP
         config SHOAL_PRESENT_FULL
             bool "Double-buffered full-screen rendering"
     endchoice

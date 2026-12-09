@@ -1,4 +1,10 @@
 set(srcs "app_main.c" "shoal_display.c" "shoal_touch.c" "shoal_sdcard.c")
+if(CONFIG_SHOAL_P4_KDP)
+    list(APPEND srcs "shoal_wide_view.c")
+    set(scene ../scenes/wide/aquarium.json)
+else()
+    set(scene ../scenes/aquarium.json)
+endif()
 if(CONFIG_SHOAL_ASSETS_FLASH)
     list(APPEND srcs "shoal_assets.S")
 endif()
@@ -27,5 +33,4 @@ if(CONFIG_SHOAL_ASSETS_FLASH)
     )
 endif()
 
-# Both frontends use the same authored scene and generated binding IDs.
-gsp_add_bundle(${COMPONENT_LIB} SCENES ../scenes/aquarium.json PIXEL_FORMAT rgb565)
+gsp_add_bundle(${COMPONENT_LIB} SCENES ${scene} PIXEL_FORMAT rgb565)
