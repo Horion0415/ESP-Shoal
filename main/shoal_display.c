@@ -31,6 +31,12 @@ enum { WIDTH = 1024, HEIGHT = 600 };
 #endif
 #if CONFIG_SHOAL_PRESENT_PARTIAL
 enum { PANEL_FBS = 3 };
+#if CONFIG_SHOAL_P4_KDP
+// Leave internal DMA memory for eMMC while rendering the 1280-pixel strips.
+enum { DRAW_LINES = 32 };
+#else
+enum { DRAW_LINES = 48 };
+#endif
 #else
 enum { PANEL_FBS = 2 };
 #endif
@@ -212,7 +218,7 @@ esp_err_t shoal_display_init(esp_gsp_esp_lcd_config_t *out)
         },
 #if CONFIG_SHOAL_PRESENT_PARTIAL
         .fb.mode = ESP_DISPLAY_PRESENT_MODE_TRIPLE_PARTIAL,
-        .drawbuf = {.lines = 48, .buffers = 2},
+        .drawbuf = {.lines = DRAW_LINES, .buffers = 2},
 #elif CONFIG_SHOAL_PRESENT_DIRECT
         .fb.mode = ESP_DISPLAY_PRESENT_MODE_DOUBLE_DIRECT,
 #else
